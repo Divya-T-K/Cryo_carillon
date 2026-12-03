@@ -1057,3 +1057,120 @@ function turnsUntilRefreeze(ch) {
   fc.refreeze[ch] = res;
   return res;
 }
+
+/** True if stepping onto (col,row) now would land on broken ice next turn. */
+function breaksNextTurn(col, row) {
+  const t = tileAt(col, row);
+  return t !== null && !!TILE_DEFS[t].fracture && fractureStateAt(t, game.turn + 1) === 'active';
+}
+
+function groupCenter(tiles) {
+  let x = 0;
+  let y = 0;
+  for (const t of tiles) {
+    const c = tileCenter(t.col, t.row);
+    x += c.x;
+    y += c.y;
+  }
+  return { x: x / tiles.length, y: y / tiles.length };
+}
+
+/**
+ * Advances every fracture group to its state for this turn (with warning /
+ * shatter feedback), then ends the run if the player stands on an active one.
+ */
+function updateFractures() {
+  for (const [ch, tiles] of Object.entries(game.level.fractures)) {
+    const next = fractureState(ch);
+    const prev = game.fractureStates[ch];
+    if (next === prev) continue;
+    game.fractureStates[ch] = next;
+    const mid = groupCenter(tiles);
+    // Text callouts only on a group's first cycle so fast-cycling ice doesn't
+    // bury the screen; later cycles rely on tile countdowns, HUD, particles, sound.
+    const firstCycle = !game.fractureActivatedAt[ch];
+    if (prev === 'active') {
+      // Cycling group sealed over again.
+      for (const t of tiles) {
+        const c = tileCenter(t.col, t.row);
+        spawnRing(c.x, c.y, C.frost, 4, 22, 0.5, 1);
+      }
+      if (!game.fractureRefrozeOnce[ch]) spawnFloater('ICE REFROZE', mid.x, mid.y - 30, C.cyan, 12, 1.0);
+      game.fractureRefrozeOnce[ch] = true;
+      voice(1320, { type: 'triangle', gain: 0.05, decay: 0.3 });
+    } else if (next === 'warning') {
+      const n = turnsUntilFracture(ch);
+      if (firstCycle) spawnFloater(`FRACTURE IN ${n} TURN${n === 1 ? '' : 'S'}`, mid.x, mid.y - 30, C.warn, 13, 1.4);
+      playWarning();
+    }
+    if (next === 'active') {
+      if (firstCycle) spawnFloater('FROST FRACTURE', mid.x, mid.y - 30, C.danger, 16, 1.5);
+      game.fractureActivatedAt[ch] = game.time;
+      for (const t of tiles) {
+        const c = tileCenter(t.col, t.row);
+        spawnParticles(c.x, c.y, 4, '#bfe9ff');
+        spawnShards(c.x, c.y, 6);
+      }
+      game.shake = Math.max(game.shake, 0.35);
+      playCrack();
+    }
+  }
+  const p = game.player;
+  if (isActiveFracture(p.col, p.row)) loseGame('fracture');
+}
+
+/** One-line turn + fracture readout for the HUD. */
+function fractureHudStatus() {
+  const prefix = `TURN ${game.turn} · `;
+  let soonest = null;     // nearest upcoming break among intact groups
+  let refreeze = null;    // nearest refreeze among broken cycling groups
+  let anyActive = false;
+  for (const ch of Object.keys(game.level.fractures)) {
+    if (game.fractureStates[ch] === 'active') {
+      anyActive = true;
+      const r = turnsUntilRefreeze(ch);
+      if (r !== Infinity && (refreeze === null || r < refreeze)) refreeze = r;
+      continue;
+    }
+    const n = turnsUntilFracture(ch);
+    if (n !== Infinity && (!soonest || n < soonest.n)) soonest = { n, warning: game.fractureStates[ch] === 'warning' };
+  }
+  if (soonest && soonest.warning) {
+    return { text: `${prefix}WARNING: FRACTURE IN ${soonest.n} TURN${soonest.n === 1 ? '' : 'S'}`, color: C.danger, blink: true };
+  }
+  if (refreeze !== null) return { text: `${prefix}ICE BROKEN · REFREEZES IN ${refreeze}`, color: C.warn, blink: false };
+  if (soonest) return { text: `${prefix}ICE STABLE · NEXT FRACTURE IN ${soonest.n}`, color: C.textDim, blink: false };
+  if (anyActive) return { text: `${prefix}FRACTURES OPEN · AVOID CHASMS`, color: C.warn, blink: false };
+  return { text: `${prefix}NO FRACTURES DETECTED`, color: C.textDim, blink: false };
+}
+
+/* ---------- 8c. Feedback effects & audio ---------- */
+/** Floating text at a WORLD position (converted to screen now; floaters render above the HUD layer). */
+function spawnFloater(text, x, y, color, size = 14, life = FLOATER_LIFE) {
+  const s = worldToScreen(x, y);
+  game.floaters.push({ text, x: s.x, y: s.y, color, size, life, age: 0 });
+}
+
+/** Floating text at a SCREEN position (HUD feedback). */
+function spawnHudFloater(text, x, y, color, size = 14, life = FLOATER_LIFE) {
+  game.floaters.push({ text, x, y, color, size, life, age: 0 });
+}
+
+function spawnRing(x, y, color, r0, r1, life, width = 2, opts = {}) {
+  game.rings.push({ x, y, color, r0, r1, life, width, age: 0, wavy: !!opts.wavy, delay: opts.delay || 0 });
+}
+
+/** Visible sound wave: three staggered rippling rings in the bell's colour. */
+function spawnSoundWave(x, y, color) {
+  for (let i = 0; i < 3; i++) spawnRing(x, y, color, 10, 70 + i * 8, 0.9, 2.5 - i * 0.6, { wavy: true, delay: i * 0.12 });
+}
+
+/** Red X on a tile for an invalid action (blocked step, unreachable click, no bell in reach). */
+function markInvalid(col, row) {
+  game.invalidMarks.push({ col, row, age: 0, life: 0.6 });
+  if (game.uiTime - game.lastInvalidSoundAt > 0.3) {
+    game.lastInvalidSoundAt = game.uiTime;
+    playInvalid();
+  }
+}
+
