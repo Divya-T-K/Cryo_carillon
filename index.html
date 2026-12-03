@@ -334,3 +334,262 @@ const KEY_DIRS = {
 };
 const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];   // orthogonal only: no diagonal movement
 const FACING_VEC = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+
+/* ---------- 4. Utilities ---------- */
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+/** Deterministic RNG so the frozen vault looks identical on every rebuild. */
+function mulberry32(seed) {
+  return function () {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pathRoundRect(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.lineTo(x + w - r, y);
+  g.quadraticCurveTo(x + w, y, x + w, y + r);
+  g.lineTo(x + w, y + h - r);
+  g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  g.lineTo(x + r, y + h);
+  g.quadraticCurveTo(x, y + h, x, y + h - r);
+  g.lineTo(x, y + r);
+  g.quadraticCurveTo(x, y, x + r, y);
+  g.closePath();
+}
+
+function pointInRect(px, py, r) {
+  return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+}
+
+/** Draws text with manual letter spacing (canvas letterSpacing is not universal). */
+function drawSpacedText(g, text, x, y, spacing) {
+  const widths = [...text].map(ch => g.measureText(ch).width);
+  const total = widths.reduce((a, b) => a + b, 0) + spacing * (text.length - 1);
+  let cx = x - total / 2;
+  const prevAlign = g.textAlign;
+  g.textAlign = 'left';
+  [...text].forEach((ch, i) => {
+    g.fillText(ch, cx, y);
+    cx += widths[i] + spacing;
+  });
+  g.textAlign = prevAlign;
+}
+
+/* ---------- 5. Canvas setup & responsive scaling ---------- */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const view = { sx: 1, sy: 1 };      // logical → backing-store scale
+let levelCache = null;              // offscreen canvas with the static vault art
+
+/**
+ * Fits the 960x600 logical canvas into the window (letterboxed) and sizes the
+ * backing store for the device pixel ratio so drawing stays crisp.
+ */
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const scale = Math.min(window.innerWidth / VIEW_W, window.innerHeight / VIEW_H);
+  const cssW = Math.max(1, Math.floor(VIEW_W * scale));
+  const cssH = Math.max(1, Math.floor(VIEW_H * scale));
+  canvas.style.width = cssW + 'px';
+  canvas.style.height = cssH + 'px';
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  view.sx = canvas.width / VIEW_W;
+  view.sy = canvas.height / VIEW_H;
+  if (game.level) buildLevelCache();
+}
+
+/** Converts a pointer event to logical canvas coordinates. */
+function toLogical(e) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: ((e.clientX - rect.left) / rect.width) * VIEW_W,
+    y: ((e.clientY - rect.top) / rect.height) * VIEW_H,
+  };
+}
+
+/* ---------- 6. Level loading, grid queries, pathfinding ---------- */
+
+/**
+ * Validates a level definition and extracts start, exit, bells and fracture
+ * groups. Throws early on config mistakes (unknown tiles, untimed fractures,
+ * chords that reference missing bells).
+ */
+function parseLevel(def) {
+  const rows = def.map.length;
+  const cols = def.map[0].length;
+  if (def.map.some(row => row.length !== cols) || cols > MAX_COLS || rows > MAX_ROWS) {
+    throw new Error(`Level "${def.name}" must be a rectangle no larger than ${MAX_COLS}x${MAX_ROWS} tiles.`);
+  }
+  let start = null;
+  let exit = null;
+  const bells = [];
+  const fractures = {};   // group digit -> [{ col, row }]
+  const gates = [];       // every acoustic gate tile: { col, row, ch }
+  const grid = def.map.map((line, r) => [...line].map((ch, c) => {
+    const td = TILE_DEFS[ch];
+    if (!td) throw new Error(`Unknown tile '${ch}' at ${c},${r} in "${def.name}".`);
+    if (ch === 'S') start = { col: c, row: r };
+    if (ch === 'E') exit = { col: c, row: r };
+    if (td.bell) bells.push({ col: c, row: r, id: td.bell, index: bells.length, struckAt: -1 });
+    if (td.fracture) {
+      if (!def.fractures || !def.fractures[ch]) {
+        throw new Error(`Fracture group '${ch}' in "${def.name}" has no timing config.`);
+      }
+      (fractures[ch] = fractures[ch] || []).push({ col: c, row: r });
+    }
+    if (td.gate) gates.push({ col: c, row: r, ch });
+    return ch;
+  }));
+  if (!start || !exit) throw new Error(`Level "${def.name}" needs one S and one E tile.`);
+  for (const chord of def.chords || []) {
+    for (const id of chord.sequence) {
+      if (!bells.some(b => b.id === id && bellInLane(b, chord))) {
+        throw new Error(`Chord in "${def.name}" needs bell ${id}${chord.lane ? ` in the ${chord.lane.name} lane` : ''}.`);
+      }
+    }
+    if (!gates.some(g => g.ch === chord.gate)) {
+      throw new Error(`Chord in "${def.name}" targets gate '${chord.gate}' that is not on the map.`);
+    }
+  }
+  for (const [ch, cfg] of Object.entries(def.fractures || {})) {
+    if (cfg.activeTurns && !(cfg.restTurns > 0)) {
+      throw new Error(`Cycling fracture '${ch}' in "${def.name}" needs restTurns > 0.`);
+    }
+  }
+  return { def, grid, cols, rows, start, exit, bells, fractures, gates };
+}
+
+/** Fits the current level's board into the screen's board area (leaving room for tutorial tips). */
+function computeBoardView() {
+  const areaH = (BOARD_BOTTOM - BOARD_Y) - TIP_BAR_H;   // strip under the board: tips / objective / fracture dials
+  const w = COLS * TILE;
+  const h = ROWS * TILE;
+  board.scale = Math.min(VIEW_W / w, areaH / h);
+  board.x = (VIEW_W - w * board.scale) / 2;
+  board.y = BOARD_Y + (areaH - h * board.scale) / 2;
+}
+
+/** Applies the world → screen board transform to a context already in logical (screen) units. */
+function applyBoardTransform(g) {
+  g.translate(board.x, board.y);
+  g.scale(board.scale, board.scale);
+  g.translate(-BOARD_X, -BOARD_Y);
+}
+
+function worldToScreen(x, y) {
+  return { x: board.x + (x - BOARD_X) * board.scale, y: board.y + (y - BOARD_Y) * board.scale };
+}
+
+function screenToWorld(x, y) {
+  return { x: BOARD_X + (x - board.x) / board.scale, y: BOARD_Y + (y - board.y) / board.scale };
+}
+
+/** Returns the tile char at (col,row), or null when outside the board. */
+function tileAt(col, row) {
+  if (!game.level || col < 0 || row < 0 || col >= COLS || row >= ROWS) return null;
+  return game.level.grid[row][col];
+}
+
+/** Whether a step onto (col,row) is physically allowed. Active fractures ARE enterable (and deadly). */
+function isWalkable(col, row) {
+  const t = tileAt(col, row);
+  if (t === null || TILE_DEFS[t].solid) return false;
+  if (TILE_DEFS[t].gate && !isGateOpen(t)) return false;   // sealed gate blocks until its chord rings
+  return true;
+}
+
+/**
+ * A gate is open once its chord has been rung. A gate no chord targets is open
+ * from the start, except an exit (E), which waits until every chord is complete.
+ */
+function isGateOpen(ch) {
+  if (game.gatesOpen[ch]) return true;
+  const chords = game.level.def.chords || [];
+  if (chords.some(c => c.gate === ch)) return false;
+  if (TILE_DEFS[ch].exit) return game.chordIndex >= chords.length;
+  return true;
+}
+
+function isSealedGateTile(col, row) {
+  const t = tileAt(col, row);
+  return t !== null && !!TILE_DEFS[t].gate && !isGateOpen(t);
+}
+
+/** The chord currently being rung, or null when every chord is complete. */
+function activeChord() {
+  const chords = game.level.def.chords || [];
+  return chords[game.chordIndex] || null;
+}
+
+/** Whether a bell can play a part in a chord (always, unless the chord is bound to a lane). */
+function bellInLane(bell, chord) {
+  if (!chord || !chord.lane) return true;
+  return bell.row >= chord.lane.rows[0] && bell.row <= chord.lane.rows[1];
+}
+
+/** Index of the chord that unseals a gate char (-1 if none). */
+function chordIndexForGate(ch) {
+  return (game.level.def.chords || []).findIndex(c => c.gate === ch);
+}
+
+function isActiveFracture(col, row) {
+  const t = tileAt(col, row);
+  return t !== null && !!TILE_DEFS[t].fracture && game.fractureStates[t] === 'active';
+}
+
+/** Tiles auto-travel may route through: walkable and not a shattered fracture. */
+function isPathable(col, row) {
+  return isWalkable(col, row) && !isActiveFracture(col, row);
+}
+
+function bellAt(col, row) {
+  return game.level.bells.find(b => b.col === col && b.row === row) || null;
+}
+
+/** Orthogonal adjacency only (diagonals cannot strike). */
+function isAdjacent(col, row, bell) {
+  return Math.abs(col - bell.col) + Math.abs(row - bell.row) === 1;
+}
+
+/**
+ * Breadth-first search over walkable tiles (4-directional).
+ * Returns the list of tiles to step through (excluding the start), [] if
+ * already there, or null if unreachable.
+ */
+function findPath(sc, sr, tc, tr) {
+  if (!isPathable(tc, tr)) return null;
+  if (sc === tc && sr === tr) return [];
+  const prev = new Int32Array(COLS * ROWS).fill(-1);
+  const startIdx = sr * COLS + sc;
+  const goalIdx = tr * COLS + tc;
+  prev[startIdx] = startIdx;
+  const queue = [startIdx];
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head];
+    if (cur === goalIdx) break;
+    const cc = cur % COLS;
+    const cr = (cur / COLS) | 0;
+    for (const [dx, dy] of DIRS) {
+      const nc = cc + dx;
+      const nr = cr + dy;
+      if (!isPathable(nc, nr)) continue;
+      const ni = nr * COLS + nc;
+      if (prev[ni] !== -1) continue;
+      prev[ni] = cur;
+      queue.push(ni);
+    }
+  }
+  if (prev[goalIdx] === -1) return null;
+  const path = [];
+  for (let cur = goalIdx; cur !== startIdx; cur = prev[cur]) {
+    path.push({ col: cur % COLS, row: (cur / COLS) | 0 });
+  }
+  return path.reverse();
+}
