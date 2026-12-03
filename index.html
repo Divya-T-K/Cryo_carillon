@@ -2954,3 +2954,170 @@ function drawButton(b) {
   ctx.restore();
 }
 
+
+/** Icon buttons in the HUD: pause/resume and sound on/off. */
+function drawButtonIcon(b, hover) {
+  const cx = b.x + b.w / 2;
+  const cy = b.y + b.h / 2;
+  ctx.strokeStyle = hover ? '#a0f5ff' : C.cyan;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2);
+  ctx.fillStyle = hover ? '#ffffff' : C.text;
+  ctx.strokeStyle = ctx.fillStyle;
+  if (b.icon === 'pause') {
+    if (game.state === STATE.PAUSED) {
+      ctx.beginPath();                                // play triangle = resume
+      ctx.moveTo(cx - 5, cy - 7); ctx.lineTo(cx + 7, cy); ctx.lineTo(cx - 5, cy + 7);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillRect(cx - 6, cy - 7, 4, 14);
+      ctx.fillRect(cx + 2, cy - 7, 4, 14);
+    }
+  } else if (b.icon === 'sound') {
+    ctx.beginPath();                                  // speaker
+    ctx.moveTo(cx - 9, cy - 3); ctx.lineTo(cx - 5, cy - 3); ctx.lineTo(cx, cy - 8);
+    ctx.lineTo(cx, cy + 8); ctx.lineTo(cx - 5, cy + 3); ctx.lineTo(cx - 9, cy + 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 2;
+    if (audio.muted) {
+      ctx.strokeStyle = C.danger;
+      ctx.beginPath();
+      ctx.moveTo(cx + 3, cy - 5); ctx.lineTo(cx + 10, cy + 5);
+      ctx.moveTo(cx + 10, cy - 5); ctx.lineTo(cx + 3, cy + 5);
+      ctx.stroke();
+    } else {
+      ctx.beginPath(); ctx.arc(cx + 1, cy, 5, -0.9, 0.9); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx + 1, cy, 9, -0.9, 0.9); ctx.stroke();
+    }
+  }
+}
+
+/**
+ * Dual-target HUD (levels with 2+ chords): one compact row per chord. The
+ * active row is boxed and pulses; completed rows read OPEN with filled slots;
+ * queued rows are dimmed.
+ */
+function drawMultiChordHud(chords) {
+  const x0 = HUD_CHORD_X - 18;
+  const w = HUD_CHORD_W + 36;
+  const flash = game.chordFlash;
+  const fk = flash ? Math.max(0, 1 - flash.t / 0.6) : 0;
+  const rowH = 22;
+  chords.forEach((chord, ci) => {
+    const y = 7 + ci * (rowH + 3);
+    const done = ci < game.chordIndex;
+    const isActive = ci === game.chordIndex;
+    // Row frame: the active target is boxed and pulses.
+    if (isActive) {
+      ctx.fillStyle = 'rgba(56,232,255,0.10)';
+      ctx.fillRect(x0, y, w, rowH);
+      ctx.strokeStyle = flash && flash.kind === 'bad' && fk > 0
+        ? C.danger : `rgba(56,232,255,${0.55 + 0.45 * Math.sin(game.time * 5)})`;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x0 + 0.5, y + 0.5, w - 1, rowH - 1);
+    }
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.font = `bold 10px ${FONT}`;
+    ctx.fillStyle = isActive ? C.text : done ? '#7dffb2' : '#3d5a80';
+    ctx.fillText(`${isActive ? '>' : ' '}GATE ${ci + 1}`, x0 + 4, y + rowH / 2 + 1);
+    const shakeX = isActive && flash && flash.kind === 'bad' ? Math.sin(flash.t * 70) * 3 * fk : 0;
+    const slotW = 26;
+    const gap = 9;
+    chord.sequence.forEach((id, i) => {
+      const def = BELL_DEFS[id];
+      const sx = x0 + 62 + i * (slotW + gap) + shakeX;
+      const filled = done || (isActive && i < game.chordProgress.length);
+      const next = isActive && i === game.chordProgress.length;
+      ctx.globalAlpha = done || isActive ? 1 : 0.4;
+      ctx.fillStyle = filled ? def.color : '#0a1834';
+      ctx.fillRect(sx, y + 3, slotW, rowH - 6);
+      ctx.strokeStyle = next ? `rgba(${def.rgb},${0.5 + 0.5 * Math.sin(game.time * 5)})` : filled ? def.color : '#27467a';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(sx + 0.5, y + 3.5, slotW - 1, rowH - 7);
+      ctx.fillStyle = filled ? '#04101f' : def.color;
+      ctx.font = `bold 11px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(id, sx + slotW / 2, y + rowH / 2 + 1);
+      if (i < chord.sequence.length - 1) {
+        ctx.fillStyle = C.textDim;
+        ctx.fillText('>', sx + slotW + gap / 2, y + rowH / 2 + 1);
+      }
+      ctx.globalAlpha = 1;
+    });
+    ctx.textAlign = 'right';
+    ctx.font = `bold 10px ${FONT}`;
+    let status;
+    if (done) { ctx.fillStyle = '#7dffb2'; status = 'OPEN'; }
+    else if (isActive) { ctx.fillStyle = C.text; status = `${chord.lane ? chord.lane.name + ' ' : ''}${game.chordProgress.length}/${chord.sequence.length}`; }
+    else { ctx.fillStyle = '#3d5a80'; status = 'LOCKED'; }
+    ctx.fillText(status, x0 + w - 5, y + rowH / 2 + 1);
+  });
+  ctx.textBaseline = 'alphabetic';
+}
+
+/** HUD chord readout: target bells in order; filled slots show current progress. */
+function drawChordHud() {
+  const chords = game.level.def.chords || [];
+  if (chords.length > 1) {
+    drawMultiChordHud(chords);
+    return;
+  }
+  const x0 = HUD_CHORD_X;
+  const active = activeChord();
+  const allDone = chords.length > 0 && !active;
+  // Show the active chord; once everything is rung, keep the last one lit.
+  const chord = active || chords[chords.length - 1];
+  ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = C.textDim;
+  ctx.font = `bold 11px ${FONT}`;
+  const idx = Math.min(game.chordIndex, chords.length - 1);
+  ctx.fillText(chords.length > 1 ? `CHORD ${idx + 1} OF ${chords.length}` : 'TARGET CHORD', x0, 22);
+  if (!chord) return;
+  const seq = chord.sequence;
+  const flash = game.chordFlash;
+  const fk = flash ? Math.max(0, 1 - flash.t / 0.6) : 0;
+  ctx.textAlign = 'right';
+  ctx.fillStyle = allDone ? '#7dffb2' : C.text;
+  ctx.fillText(allDone ? 'EXIT OPEN' : `${game.chordProgress.length}/${seq.length}`, x0 + HUD_CHORD_W, 22);
+  const gap = 14;
+  const slotW = Math.min(40, (HUD_CHORD_W - gap * (seq.length - 1)) / seq.length);
+  const slotH = 18;
+  const sy = 30;
+  const shakeX = flash && flash.kind === 'bad' ? Math.sin(flash.t * 70) * 4 * fk : 0;
+  seq.forEach((id, i) => {
+    const def = BELL_DEFS[id];
+    const sx = x0 + i * (slotW + gap) + shakeX;
+    const done = allDone || i < game.chordProgress.length;
+    const next = !allDone && i === game.chordProgress.length;
+    ctx.save();
+    if (done) {
+      ctx.shadowColor = def.color;
+      ctx.shadowBlur = flash && flash.kind === 'complete' ? 6 + 14 * fk : 6;
+    }
+    ctx.fillStyle = done ? def.color : '#0a1834';
+    ctx.fillRect(sx, sy, slotW, slotH);
+    ctx.restore();
+    let border = '#27467a';
+    if (flash && flash.kind === 'bad' && fk > 0) border = C.danger;
+    else if (next) border = `rgba(${def.rgb},${0.5 + 0.5 * Math.sin(game.time * 5)})`;
+    else if (done) border = def.color;
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(sx + 1, sy + 1, slotW - 2, slotH - 2);
+    ctx.font = `bold 13px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = done ? '#04101f' : def.color;
+    ctx.fillText(id, sx + slotW / 2, sy + slotH / 2 + 1);
+    if (i < seq.length - 1) {
+      ctx.fillStyle = C.textDim;
+      ctx.fillText('>', sx + slotW + gap / 2, sy + slotH / 2 + 1);
+    }
+  });
+  ctx.textBaseline = 'alphabetic';
+}
+
