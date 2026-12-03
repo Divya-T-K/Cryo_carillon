@@ -2016,3 +2016,193 @@ function drawIceTile(g, x, y, rng) {
     g.stroke();
   }
 }
+/** Deterministic crack polylines for a fracture tile (shared by the cache and the live warning glow). */
+function fractureCracks(col, row) {
+  const rng = mulberry32((col * 73856093) ^ (row * 19349663));
+  const lines = [];
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + rng() * 0.8;
+    let px = TILE / 2;
+    let py = TILE / 2;
+    const pts = [[px, py]];
+    for (let k = 0; k < 3; k++) {
+      px = clamp(px + Math.cos(a + (rng() - 0.5) * 0.9) * (4 + rng() * 4), 2, TILE - 2);
+      py = clamp(py + Math.sin(a + (rng() - 0.5) * 0.9) * (4 + rng() * 4), 2, TILE - 2);
+      pts.push([px, py]);
+    }
+    lines.push(pts);
+  }
+  return lines;
+}
+
+function strokeCracks(g, x, y, lines) {
+  g.beginPath();
+  for (const pts of lines) {
+    g.moveTo(x + pts[0][0], y + pts[0][1]);
+    for (let i = 1; i < pts.length; i++) g.lineTo(x + pts[i][0], y + pts[i][1]);
+  }
+  g.stroke();
+}
+
+/** Brittle frost crust: lighter ice with a star of cracks, readable before it ever warns. */
+function drawFractureTile(g, x, y, c, r) {
+  g.fillStyle = '#16385f';
+  g.fillRect(x, y, TILE, TILE);
+  g.fillStyle = '#245382';
+  g.fillRect(x, y, TILE, 2);
+  g.fillRect(x, y, 2, TILE);
+  g.fillStyle = '#0c2645';
+  g.fillRect(x, y + TILE - 2, TILE, 2);
+  g.fillRect(x + TILE - 2, y, 2, TILE);
+  g.fillStyle = 'rgba(232,247,255,0.14)';
+  g.fillRect(x + 3, y + 3, TILE - 6, TILE - 6);
+  g.strokeStyle = 'rgba(191,233,255,0.6)';
+  g.lineWidth = 1;
+  strokeCracks(g, x, y, fractureCracks(c, r));
+}
+
+function drawPlatformTile(g, x, y, c, r) {
+  g.fillStyle = C.plate;
+  g.fillRect(x, y, TILE, TILE);
+  g.strokeStyle = C.plateEdge;
+  g.lineWidth = 2;
+  g.strokeRect(x + 1, y + 1, TILE - 2, TILE - 2);
+  g.fillStyle = '#3c6aa8';                        // rivets
+  g.fillRect(x + 4, y + 4, 2, 2);
+  g.fillRect(x + TILE - 6, y + 4, 2, 2);
+  g.fillRect(x + 4, y + TILE - 6, 2, 2);
+  g.fillRect(x + TILE - 6, y + TILE - 6, 2, 2);
+  if ((c + r) % 2 === 0) {                        // faint cyan inlay
+    g.fillStyle = 'rgba(56,232,255,0.08)';
+    g.fillRect(x + 8, y + TILE / 2 - 1, TILE - 16, 2);
+  }
+}
+
+/**
+ * Concentric resonance rings engraved into the floor. Position and radii come
+ * from the level's `ring` config ({ col, row, radii }, in tile units / world px).
+ */
+function drawCarillonRing(g) {
+  const ring = game.level.def.ring;
+  if (!ring) return;
+  const cx = BOARD_X + ring.col * TILE;
+  const cy = BOARD_Y + ring.row * TILE;
+  const outer = Math.max(...ring.radii);
+  g.save();
+  g.strokeStyle = 'rgba(56,232,255,0.16)';
+  g.lineWidth = 2;
+  for (const rad of ring.radii) {
+    g.beginPath();
+    g.arc(cx, cy, rad, 0, Math.PI * 2);
+    g.stroke();
+  }
+  g.strokeStyle = 'rgba(56,232,255,0.22)';
+  for (let i = 0; i < 16; i++) {                  // tick marks just inside the outer ring
+    const a = (i / 16) * Math.PI * 2;
+    g.beginPath();
+    g.moveTo(cx + Math.cos(a) * (outer * 0.62), cy + Math.sin(a) * (outer * 0.62));
+    g.lineTo(cx + Math.cos(a) * (outer * 0.7), cy + Math.sin(a) * (outer * 0.7));
+    g.stroke();
+  }
+  g.restore();
+}
+
+function drawWallTile(g, x, y, c, r, rng, icicles) {
+  const below = tileAt(c, r + 1);
+  const above = tileAt(c, r - 1);
+  const faceVisible = below !== null && below !== '#';
+  const capVisible = above !== null && above !== '#';
+
+  g.fillStyle = C.wallTop;
+  g.fillRect(x, y, TILE, TILE);
+  g.fillStyle = C.wallPanel;
+  g.fillRect(x + 3, y + 3, TILE - 6, faceVisible ? TILE - 20 : TILE - 6);
+  g.fillStyle = '#2b4b85';
+  g.fillRect(x + 3, y + 3, TILE - 6, 1);
+
+  if (faceVisible) {
+    // Front face with offset brick courses gives a 3/4 top-down depth cue.
+    const fy = y + TILE - 14;
+    g.fillStyle = C.wallFace;
+    g.fillRect(x, fy, TILE, 14);
+    g.fillStyle = C.wallBrick;
+    for (let row = 0; row < 2; row++) {
+      const off = (row + c) % 2 === 0 ? 0 : 5;
+      for (let bx = -5; bx < TILE; bx += 10) {
+        const sx = Math.max(x, x + bx + off);
+        const ex = Math.min(x + TILE, x + bx + off + 8);
+        if (ex > sx) g.fillRect(sx, fy + 1 + row * 7, ex - sx, 5);
+      }
+    }
+    for (let i = 0; i < 4; i++) {
+      if (rng() < 0.55) icicles.push({ x: x + 5 + i * 10 + rng() * 3, y: y + TILE, len: 3 + rng() * 6 });
+    }
+  }
+
+  if (capVisible) {
+    // Frost cap along the exposed top edge.
+    g.fillStyle = C.frost;
+    g.fillRect(x, y, TILE, 3);
+    g.fillStyle = 'rgba(232,247,255,0.7)';
+    for (let i = 0; i < TILE; i += 4) g.fillRect(x + i, y + 3, 2, 1 + Math.floor(rng() * 3));
+  }
+}
+
+function drawPipeTile(g, x, y, c, r) {
+  const left = tileAt(c - 1, r) === '=';
+  const right = tileAt(c + 1, r) === '=';
+  const py = y + 13;
+  const ph = 14;
+  g.fillStyle = 'rgba(0,6,18,0.45)';              // floor shadow
+  g.fillRect(x, py + ph, TILE, 5);
+  const grad = g.createLinearGradient(0, py, 0, py + ph);
+  grad.addColorStop(0, '#5d86b8');
+  grad.addColorStop(0.3, '#a9d2f0');
+  grad.addColorStop(0.7, '#3a5f8f');
+  grad.addColorStop(1, '#22406b');
+  g.fillStyle = grad;
+  g.fillRect(x + (left ? 0 : 4), py, TILE - (left ? 0 : 4) - (right ? 0 : 4), ph);
+  g.fillStyle = '#2d4d7c';                        // flanges at open ends
+  if (!left) g.fillRect(x + 2, py - 3, 6, ph + 6);
+  if (!right) g.fillRect(x + TILE - 8, py - 3, 6, ph + 6);
+  g.fillStyle = '#8fb9e0';
+  if (!left) g.fillRect(x + 2, py - 3, 6, 1);
+  if (!right) g.fillRect(x + TILE - 8, py - 3, 6, 1);
+  g.fillStyle = 'rgba(242,251,255,0.9)';          // frost along the top
+  g.fillRect(x + 8, py, 12, 2);
+  g.fillRect(x + 24, py, 6, 1);
+  if (!left) {                                    // valve wheel on the left end
+    g.strokeStyle = '#9cc8ec';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(x + 5, py - 6, 4, 0, Math.PI * 2);
+    g.stroke();
+  }
+}
+
+/** The cryo pod marking the start tile. */
+function drawCryoPod(g, x, y) {
+  g.strokeStyle = 'rgba(127,214,255,0.7)';
+  g.lineWidth = 2;
+  pathRoundRect(g, x + 6, y + 4, TILE - 12, TILE - 8, 8);
+  g.stroke();
+  g.fillStyle = 'rgba(127,214,255,0.10)';
+  g.fill();
+  g.fillStyle = 'rgba(232,247,255,0.5)';
+  g.fillRect(x + 11, y + 8, 2, 10);
+}
+
+/** Static conduit pipes running along the top and bottom vault walls. */
+function drawBorderConduits(g) {
+  const span = COLS * TILE - TILE;
+  for (const yy of [BOARD_Y + 18, BOARD_Y + (ROWS - 1) * TILE + 18]) {
+    g.fillStyle = '#0b1834';
+    g.fillRect(TILE / 2, yy - 1, span, 8);
+    g.fillStyle = '#3a5f8f';
+    g.fillRect(TILE / 2, yy, span, 6);
+    g.fillStyle = '#7fb0dc';
+    g.fillRect(TILE / 2, yy, span, 1);
+    g.fillStyle = '#22406b';
+    for (let x = TILE; x < span; x += 80) g.fillRect(x, yy - 2, 4, 10);
+  }
+}
