@@ -593,3 +593,201 @@ function findPath(sc, sr, tc, tr) {
   }
   return path.reverse();
 }
+/** Loads (or reloads) a level and resets the player and move budget. */
+function loadLevel(index) {
+  game.levelIndex = index;
+  game.level = parseLevel(LEVELS[index]);
+  COLS = game.level.cols;
+  ROWS = game.level.rows;
+  computeBoardView();
+  const s = game.level.start;
+  game.player = {
+    col: s.col, row: s.row,          // logical tile (destination while moving)
+    fromCol: s.col, fromRow: s.row,  // tile we are sliding from
+    t: 1,                            // slide progress 0..1
+    moving: false,
+    facing: 'down',
+    walkPhase: 0,
+    bumpT: 0, bumpDx: 0, bumpDy: 0,
+    striking: false,                 // true while a strike animation locks input
+    strikeT: 0,
+  };
+  game.movesLeft = game.level.def.moveBudget;
+  game.movesUsed = 0;
+  game.turn = 0;
+  game.chordIndex = 0;
+  game.gatesOpen = {};
+  game.gateOpenedAt = {};
+  game.chordProgress = [];
+  game.strikeHistory = [];
+  game.fractureStates = {};
+  game.fractureActivatedAt = {};
+  game.fractureRefrozeOnce = {};
+  game.tutorialSeen = {};
+  game.tutorialFlow = 0;
+  game.tutorialFlowAt = game.time;
+  game.tutorialStep = 0;
+  for (const ch of Object.keys(game.level.fractures)) game.fractureStates[ch] = fractureState(ch);
+  game.pendingStrike = null;
+  game.loseReason = null;
+  game.chordFlash = null;
+  game.path = [];
+  game.particles = [];
+  game.rings = [];
+  game.floaters = [];
+  game.shake = 0;
+  game.flash = null;
+  game.footprints = [];
+  game.invalidMarks = [];
+  game.hoverCache.col = -1;     // force a fresh hover path on the new board
+  game.movesPulse = null;
+  game.bannerTimer = 2.6;
+  buildLevelCache();
+}
+
+/* ---------- 7. Player movement ---------- */
+function dirName(dx, dy) {
+  if (dx > 0) return 'right';
+  if (dx < 0) return 'left';
+  if (dy < 0) return 'up';
+  return 'down';
+}
+
+/**
+ * Attempts a one-tile step. Spends one move on success; on a blocked tile the
+ * player turns and nudges against it without spending a move.
+ */
+function tryStep(dx, dy) {
+  const p = game.player;
+  if (game.state !== STATE.PLAYING || isBusy()) return false;
+  p.facing = dirName(dx, dy);
+  const nc = p.col + dx;
+  const nr = p.row + dy;
+  if (!isWalkable(nc, nr)) {
+    if (p.bumpT <= 0) {
+      p.bumpT = BUMP_DURATION;
+      p.bumpDx = dx;
+      p.bumpDy = dy;
+      const { x, y } = tileCenter(p.col, p.row);
+      spawnParticles(x + dx * 16, y + dy * 16, 4, '#bfe9ff');
+      markInvalid(nc, nr);
+      const blocker = tileAt(nc, nr);
+      if (isSealedGateTile(nc, nr)) showHint('GATE SEALED · RING THE CHORD', x, y - 30, C.warn);
+      else if (blocker && TILE_DEFS[blocker].bell) showHint('PRESS E TO STRIKE', x, y - 30, C.text);
+    }
+    return false;   // blocked: no move spent
+  }
+  if (game.movesLeft <= 0) return false;
+  p.fromCol = p.col;
+  p.fromRow = p.row;
+  p.col = nc;
+  p.row = nr;
+  p.t = 0;
+  p.moving = true;
+  spendMove();
+  playStepSound();
+  return true;
+}
+
+/** Runs once each time the player finishes sliding onto a tile. */
+function onPlayerArrive() {
+  const p = game.player;
+  const { x, y } = tileCenter(p.col, p.row);
+  spawnParticles(x, y + 14, 3, '#d8f3ff');
+  // Frost footprint that fades over a couple of seconds.
+  game.footprints.push({ x, y: y + 12, facing: p.facing, at: game.time });
+  if (game.footprints.length > 24) game.footprints.shift();
+  endTurn();
+}
+
+/** True while a step or a strike is animating; new actions wait (or buffer). */
+function isBusy() {
+  const p = game.player;
+  return p.moving || p.striking;
+}
+
+/** Pixel position of the player, including slide interpolation and bump nudge. */
+function playerPixelPos() {
+  const p = game.player;
+  const t = p.moving ? p.t : 1;
+  const c = lerp(p.fromCol, p.col, t);
+  const r = lerp(p.fromRow, p.row, t);
+  let x = BOARD_X + c * TILE + TILE / 2;
+  let y = BOARD_Y + r * TILE + TILE / 2;
+  if (p.bumpT > 0) {
+    const k = Math.sin(Math.PI * (1 - p.bumpT / BUMP_DURATION)) * 4;
+    x += p.bumpDx * k;
+    y += p.bumpDy * k;
+  }
+  return { x, y };
+}
+
+function tileCenter(col, row) {
+  return { x: BOARD_X + col * TILE + TILE / 2, y: BOARD_Y + row * TILE + TILE / 2 };
+}
+
+/* ---------- 8. State transitions ---------- */
+function setState(next) {
+  const prev = game.state;
+  game.state = next;
+  game.stateTimer = 0;
+  // Ambient vault hum runs only while a level is being played.
+  if (next === STATE.PLAYING) startAmbient();
+  else stopAmbient();
+  // Pausing suspends the whole audio graph; leaving pause resumes it.
+  if (next === STATE.PAUSED) suspendAudio(true);
+  else if (prev === STATE.PAUSED) suspendAudio(false);
+  game.path = [];
+  game.hoverPath = null;
+  game.hoverBell = null;
+  game.pendingStrike = null;
+  input.dirStack = [];
+  input.bufferedAction = null;
+}
+
+function startGame() {
+  loadLevel(0);
+  setState(STATE.PLAYING);
+}
+
+/** Restarts the current level from its initial layout and full move budget. */
+function restartLevel() {
+  loadLevel(game.levelIndex);
+  setState(STATE.PLAYING);
+}
+
+function hasNextLevel() {
+  return game.levelIndex + 1 < LEVELS.length;
+}
+
+/** WIN-screen primary action: next stage, or restart the campaign after the final vault. */
+function advanceOrReplay() {
+  if (hasNextLevel()) loadLevel(game.levelIndex + 1);
+  else loadLevel(0);
+  setState(STATE.PLAYING);
+}
+
+/** Pause / resume a level in progress (P, Esc, the HUD button, or leaving the tab). */
+function togglePause() {
+  if (game.state === STATE.PLAYING) {
+    // Keep an in-flight slide or strike: setState only clears queued input.
+    setState(STATE.PAUSED);
+  } else if (game.state === STATE.PAUSED) {
+    setState(STATE.PLAYING);
+    game.stateTimer = 1;   // no re-fade of anything keyed to entering PLAYING
+  }
+}
+
+function goToLevelSelect() {
+  setState(STATE.LEVEL_SELECT);
+}
+
+/** Starts a specific level from the level-select screen (or 1/2 keys). */
+function startLevel(index) {
+  loadLevel(index);
+  setState(STATE.PLAYING);
+}
+
+function goToTitle() {
+  setState(STATE.TITLE);
+}
