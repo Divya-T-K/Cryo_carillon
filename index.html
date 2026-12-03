@@ -3848,3 +3848,212 @@ function drawPauseOverlay() {
   ctx.fillText('P / ESC / ENTER TO RESUME', VIEW_W / 2, 412);
 }
 
+/** Victory backdrop: slow aurora ribbons and rising ice crystals. */
+function drawAurora() {
+  const t = game.uiTime;
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (let band = 0; band < 3; band++) {
+    ctx.beginPath();
+    for (let x = 0; x <= VIEW_W; x += 16) {
+      const y = 120 + band * 40 + Math.sin(x * 0.008 + t * (0.5 + band * 0.2) + band) * 30;
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.lineTo(VIEW_W, 0);
+    ctx.lineTo(0, 0);
+    ctx.closePath();
+    const ag = ctx.createLinearGradient(0, 0, 0, 220);
+    ag.addColorStop(0, 'rgba(0,0,0,0)');
+    ag.addColorStop(1, band === 1 ? 'rgba(138,127,196,0.10)' : 'rgba(56,232,255,0.08)');
+    ctx.fillStyle = ag;
+    ctx.fill();
+  }
+  for (let i = 0; i < 24; i++) {
+    const cx = (i * 97) % VIEW_W;
+    const cy = VIEW_H - ((t * (20 + (i % 5) * 8) + i * 53) % (VIEW_H + 40));
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(138,127,196,0.5)' : 'rgba(160,240,255,0.55)';
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(t + i);
+    ctx.fillRect(-2, -2, 4, 4);
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+/** Six-armed ice crystal (victory emblem). */
+function drawCrystal(x, y, s, color) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 6; i++) {
+    ctx.rotate(Math.PI / 3);
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(0, -s);
+    ctx.moveTo(0, -s * 0.55); ctx.lineTo(s * 0.25, -s * 0.8);
+    ctx.moveTo(0, -s * 0.55); ctx.lineTo(-s * 0.25, -s * 0.8);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Loss emblem: a shattered ice shard. */
+function drawShatterIcon(x, y, s) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.strokeStyle = C.danger;
+  ctx.fillStyle = 'rgba(255,90,122,0.15)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-s, -s * 0.4); ctx.lineTo(-s * 0.2, -s); ctx.lineTo(s * 0.9, -s * 0.5);
+  ctx.lineTo(s, s * 0.6); ctx.lineTo(-s * 0.1, s); ctx.lineTo(-s * 0.9, s * 0.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.2, -s); ctx.lineTo(0, -s * 0.1); ctx.lineTo(-s * 0.9, s * 0.5);
+  ctx.moveTo(0, -s * 0.1); ctx.lineTo(s, s * 0.6);
+  ctx.moveTo(0, -s * 0.1); ctx.lineTo(-s * 0.1, s);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** Cracks spreading across the screen from the corners (loss). */
+function drawScreenCracks(k) {
+  const rng = mulberry32(99);
+  ctx.save();
+  ctx.strokeStyle = `rgba(232,247,255,${0.55 * k})`;
+  ctx.lineWidth = 1.5;
+  for (const [ox, oy] of [[0, HUD_H], [VIEW_W, HUD_H], [0, VIEW_H], [VIEW_W, VIEW_H]]) {
+    for (let j = 0; j < 4; j++) {
+      let x = ox;
+      let y = oy;
+      const ang = Math.atan2(VIEW_H / 2 - oy, VIEW_W / 2 - ox) + (rng() - 0.5) * 1.2;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      const steps = Math.floor(6 * k);
+      for (let i = 0; i < steps; i++) {
+        x += Math.cos(ang + (rng() - 0.5) * 0.9) * 26;
+        y += Math.sin(ang + (rng() - 0.5) * 0.9) * 26;
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawEndOverlay(win) {
+  const fade = clamp(game.stateTimer / 0.4, 0, 1);
+  ctx.fillStyle = win ? `rgba(3,10,24,${0.62 * fade})` : `rgba(12,4,10,${0.68 * fade})`;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  if (win) drawAurora();
+  else drawScreenCracks(clamp(game.stateTimer / 1.2, 0, 1));
+
+  if (!win) {
+    // Frost creeps in from the screen edges.
+    const creep = clamp(game.stateTimer / 1.5, 0, 1);
+    const vg = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, 200 - 60 * creep, VIEW_W / 2, VIEW_H / 2, 560);
+    vg.addColorStop(0, 'rgba(232,247,255,0)');
+    vg.addColorStop(1, `rgba(200,235,255,${0.45 * creep})`);
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  }
+
+  const accent = win ? C.cyan : C.danger;
+  const px = VIEW_W / 2 - 270;
+  const py = 180;
+  ctx.globalAlpha = fade;
+  drawPanel(px, py, 540, 256, accent);
+  // Emblem above the panel: a turning crystal for victory, a shattered shard for loss.
+  if (win) drawCrystal(VIEW_W / 2, py - 2, 20 + 2 * Math.sin(game.uiTime * 2), C.frost);
+  else drawShatterIcon(VIEW_W / 2, py - 4, 16);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.save();
+  ctx.shadowColor = accent;
+  ctx.shadowBlur = 14;
+  ctx.fillStyle = win ? C.frost : '#ffd6df';
+  ctx.font = `bold 30px ${FONT}`;
+  const msg = endScreenText(win);
+  ctx.fillText(msg.title, VIEW_W / 2, py + 52);
+  ctx.restore();
+  ctx.font = `bold 14px ${FONT}`;
+  msg.lines.forEach((line, i) => {
+    ctx.fillStyle = i === 0 ? C.text : C.textDim;
+    ctx.fillText(line, VIEW_W / 2, py + 98 + i * 27);
+  });
+  ctx.globalAlpha = 1;
+  for (const b of activeButtons()) drawButton(b);
+}
+
+/** Top-level render dispatch by game state. */
+function draw() {
+  ctx.setTransform(view.sx, 0, 0, view.sy, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  switch (game.state) {
+    case STATE.TITLE:
+      drawTitle();
+      break;
+    case STATE.LEVEL_SELECT:
+      drawLevelSelect();
+      break;
+    case STATE.PLAYING:
+      drawWorld();
+      drawBanner();
+      break;
+    case STATE.PAUSED:
+      drawWorld();
+      drawPauseOverlay();
+      break;
+    case STATE.WIN:
+      drawWorld();
+      drawEndOverlay(true);
+      break;
+    case STATE.LOSE:
+      drawWorld();
+      drawEndOverlay(false);
+      break;
+  }
+  drawUiRipples();
+}
+
+/** Expanding ring where a button was clicked. */
+function drawUiRipples() {
+  for (const rp of game.uiRipples) {
+    const k = rp.age / 0.45;
+    ctx.strokeStyle = `rgba(160,245,255,${1 - k})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(rp.x, rp.y, 6 + k * 26, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+/* ---------- 12. Main loop ---------- */
+let lastTime = performance.now();
+
+/** requestAnimationFrame loop with clamped delta time. */
+function frame(now) {
+  let dt = (now - lastTime) / 1000;
+  lastTime = now;
+  if (dt > MAX_DT) dt = MAX_DT;
+  if (dt < 0) dt = 0;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+window.addEventListener('resize', resize);
+initSnow();
+loadLevel(0);          // pre-load so the world is ready the moment Start is pressed
+resize();
+canvas.focus();
+window.__cryo = { game, STATE, restartLevel, startGame, audio }; // debug handle for testing / later phases
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
+
