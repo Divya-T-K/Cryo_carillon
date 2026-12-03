@@ -1174,3 +1174,193 @@ function markInvalid(col, row) {
   }
 }
 
+
+/**
+ * Removes expired effects in place (no per-frame array allocation). Every
+ * effect object carries `age` and `life` (plus optional `delay`).
+ */
+function pruneExpired(arr) {
+  let j = 0;
+  for (let i = 0; i < arr.length; i++) {
+    const o = arr[i];
+    if (o.age < o.life + (o.delay || 0)) arr[j++] = o;
+  }
+  arr.length = j;
+}
+
+/** Ages UI-only effects (click ripples, invalid marks, move-counter pulse); runs even while paused. */
+function updateUiEffects(dt) {
+  for (const rp of game.uiRipples) rp.age += dt;
+  pruneExpired(game.uiRipples);
+  for (const m of game.invalidMarks) m.age += dt;
+  pruneExpired(game.invalidMarks);
+  if (game.movesPulse) {
+    game.movesPulse.t += dt;
+    if (game.movesPulse.t > 0.5) game.movesPulse = null;
+  }
+}
+
+/** Ages rings, floaters, shake and flashes (runs in every state so effects finish). */
+function updateEffects(dt) {
+  for (const r of game.rings) r.age += dt;
+  pruneExpired(game.rings);
+  for (const f of game.floaters) {
+    f.age += dt;
+    f.y -= 24 * dt;
+  }
+  pruneExpired(game.floaters);
+  if (game.shake > 0) game.shake = Math.max(0, game.shake - dt);
+  if (game.flash) {
+    game.flash.t += dt;
+    if (game.flash.t >= game.flash.life) game.flash = null;
+  }
+  if (game.chordFlash) {
+    game.chordFlash.t += dt;
+    if (game.chordFlash.t > 1.2) game.chordFlash = null;
+  }
+}
+
+/* All sounds are synthesized with Web Audio; the game runs silently if unavailable. */
+const audio = { ctx: null, master: null, noise: null, muted: false, ambient: null };
+const MASTER_GAIN = 0.55;
+
+/** Lazily creates / resumes the AudioContext (browsers require a user gesture). */
+function ensureAudio() {
+  try {
+    if (!audio.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audio.ctx = new AC();
+      audio.master = audio.ctx.createGain();
+      audio.master.gain.value = audio.muted ? 0 : MASTER_GAIN;
+      audio.master.connect(audio.ctx.destination);
+    }
+    if (audio.ctx.state === 'suspended') audio.ctx.resume();
+  } catch (err) {
+    audio.ctx = null;
+  }
+}
+
+function canPlay() {
+  return !!audio.ctx && !audio.muted;
+}
+
+/** One enveloped oscillator voice. */
+function voice(freq, { type = 'sine', gain = 0.2, attack = 0.004, decay = 0.8, delay = 0, endFreq = null, filter = null } = {}) {
+  if (!canPlay()) return;
+  const ac = audio.ctx;
+  const t0 = ac.currentTime + delay;
+  const osc = ac.createOscillator();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t0);
+  if (endFreq) osc.frequency.exponentialRampToValueAtTime(endFreq, t0 + attack + decay);
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(gain, t0 + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + attack + decay);
+  let node = osc;
+  if (filter) {
+    const f = ac.createBiquadFilter();
+    f.type = filter.type;
+    f.frequency.value = filter.freq;
+    osc.connect(f);
+    node = f;
+  }
+  node.connect(g);
+  g.connect(audio.master);
+  osc.start(t0);
+  osc.stop(t0 + attack + decay + 0.05);
+}
+
+/** Short filtered white-noise burst (ice cracks, footsteps). */
+function noiseBurst({ gain = 0.2, decay = 0.25, delay = 0, highpass = 800 } = {}) {
+  if (!canPlay()) return;
+  const ac = audio.ctx;
+  if (!audio.noise) {
+    const buf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    audio.noise = buf;
+  }
+  const t0 = ac.currentTime + delay;
+  const src = ac.createBufferSource();
+  src.buffer = audio.noise;
+  const f = ac.createBiquadFilter();
+  f.type = 'highpass';
+  f.frequency.value = highpass;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(gain, t0);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + decay);
+  src.connect(f);
+  f.connect(g);
+  g.connect(audio.master);
+  src.start(t0);
+  src.stop(t0 + decay + 0.02);
+}
+
+/** Struck-bell timbre: fundamental plus inharmonic partials with staggered decay. */
+function playBell(freq, delay = 0) {
+  voice(freq, { gain: 0.22, decay: 1.6, delay });
+  voice(freq * 2.0, { gain: 0.10, decay: 1.0, delay });
+  voice(freq * 2.76, { gain: 0.06, decay: 0.6, delay });
+  voice(freq * 5.4, { gain: 0.025, decay: 0.25, delay });
+  voice(freq * 0.5, { gain: 0.05, decay: 1.8, delay });
+}
+
+function playStepSound() { noiseBurst({ gain: 0.03, decay: 0.05, highpass: 3000 }); }
+
+/** Soft low thunk for an action that can't be done. */
+function playInvalid() { voice(150, { type: 'triangle', gain: 0.07, decay: 0.12, endFreq: 95 }); }
+
+/** Tiny UI click for buttons. */
+function playClick() { voice(1600, { type: 'sine', gain: 0.03, decay: 0.04 }); }
+
+/** Mute / unmute everything (M key or HUD button), including the ambient hum. */
+function toggleMute() {
+  audio.muted = !audio.muted;
+  if (audio.ctx && audio.master) {
+    const t = audio.ctx.currentTime;
+    audio.master.gain.cancelScheduledValues(t);
+    audio.master.gain.setTargetAtTime(audio.muted ? 0 : MASTER_GAIN, t, 0.03);
+  }
+  if (audio.muted) stopAmbient();
+  else if (game.state === STATE.PLAYING) startAmbient();
+}
+
+function suspendAudio(on) {
+  if (!audio.ctx) return;
+  try {
+    if (on && audio.ctx.state === 'running') audio.ctx.suspend();
+    else if (!on && audio.ctx.state === 'suspended') audio.ctx.resume();
+  } catch (err) { /* audio is optional */ }
+}
+
+/** Low cryogenic hum with a slow swell: two detuned sines through a gently modulated gain. */
+function startAmbient() {
+  if (!audio.ctx || audio.ambient || audio.muted) return;   // muted: create no audio nodes at all
+  const ac = audio.ctx;
+  const t = ac.currentTime;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.035, t + 1.5);
+  const lp = ac.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = 400;
+  const o1 = ac.createOscillator();
+  o1.frequency.value = 55;
+  const o2 = ac.createOscillator();
+  o2.frequency.value = 82.7;
+  o2.type = 'triangle';
+  const lfo = ac.createOscillator();
+  lfo.frequency.value = 0.12;
+  const lfoGain = ac.createGain();
+  lfoGain.gain.value = 0.012;
+  lfo.connect(lfoGain);
+  lfoGain.connect(g.gain);
+  o1.connect(lp);
+  o2.connect(lp);
+  lp.connect(g);
+  g.connect(audio.master);
+  [o1, o2, lfo].forEach(o => o.start(t));
+  audio.ambient = { g, nodes: [o1, o2, lfo] };
+}
