@@ -2672,3 +2672,285 @@ function drawFlash() {
   ctx.fillStyle = `rgba(${game.flash.color},${a})`;
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
 }
+
+/** Hover highlight + dotted path preview; dots past the move budget turn red. */
+function drawPathPreview() {
+  const h = game.hoverTile;
+  if (h) {
+    const x = BOARD_X + h.col * TILE;
+    const y = BOARD_Y + h.row * TILE;
+    const ok = game.hoverPath !== null;
+    if (game.hoverBell) ctx.strokeStyle = ok ? BELL_DEFS[game.hoverBell.id].color : 'rgba(255,90,122,0.7)';
+    else ctx.strokeStyle = ok ? 'rgba(56,232,255,0.8)' : 'rgba(255,90,122,0.7)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 2, y + 2, TILE - 4, TILE - 4);
+  }
+  if (game.pendingStrike) {
+    const b = game.pendingStrike;
+    ctx.strokeStyle = BELL_DEFS[b.id].color;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(BOARD_X + b.col * TILE + 4.5, BOARD_Y + b.row * TILE + 4.5, TILE - 9, TILE - 9);
+    ctx.setLineDash([]);
+  }
+  const shown = game.path.length ? game.path : (game.hoverPath || []);
+  const committed = game.path.length > 0;
+  shown.forEach((step, i) => {
+    const { x, y } = tileCenter(step.col, step.row);
+    const affordable = i < game.movesLeft;
+    ctx.fillStyle = affordable
+      ? (committed ? 'rgba(160,245,255,0.85)' : 'rgba(56,232,255,0.45)')
+      : 'rgba(255,90,122,0.75)';
+    const s = i === shown.length - 1 ? 6 : 3;
+    ctx.fillRect(Math.round(x - s / 2), Math.round(y - s / 2), s, s);
+  });
+}
+
+/** Small explorer in a cryogenic suit, drawn with pixel-style rects. */
+function drawPlayer() {
+  const p = game.player;
+  const pos = playerPixelPos();
+  // Fracture death: the explorer shrinks and fades into the chasm.
+  ctx.save();
+  if (game.state === STATE.LOSE && game.loseReason === 'fracture') {
+    const k = clamp(game.stateTimer / 0.7, 0, 1);
+    ctx.globalAlpha = 1 - k * 0.85;
+    ctx.translate(pos.x, pos.y + 8);
+    ctx.scale(1 - k * 0.7, 1 - k * 0.7);
+    ctx.translate(-pos.x, -(pos.y + 8));
+  }
+  const g = ctx;
+  const step = p.moving ? Math.sin(p.walkPhase) : 0;
+  const bob = p.moving ? Math.abs(step) * 1.5 : Math.sin(game.time * 2.4) * 0.6;
+  const px = Math.round(pos.x);
+  const py = Math.round(pos.y - bob);
+  const f = p.facing;
+  const blink = Math.sin(game.time * 5) > 0;
+
+  // Ground shadow and suit light: an additive pool that lights the ice around the explorer.
+  g.fillStyle = 'rgba(0,8,20,0.5)';
+  g.beginPath();
+  g.ellipse(pos.x, pos.y + 15, 10, 3, 0, 0, Math.PI * 2);
+  g.fill();
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  const lg = g.createRadialGradient(pos.x, pos.y + 4, 2, pos.x, pos.y + 4, 40);
+  lg.addColorStop(0, 'rgba(56,232,255,0.16)');
+  lg.addColorStop(1, 'rgba(56,232,255,0)');
+  g.fillStyle = lg;
+  g.fillRect(pos.x - 40, pos.y - 36, 80, 80);
+  g.restore();
+  // Lean slightly into the direction of travel.
+  if (p.moving) {
+    const lean = (p.col - p.fromCol) * 0.07;
+    g.translate(pos.x, pos.y + 14);
+    g.rotate(lean);
+    g.translate(-pos.x, -(pos.y + 14));
+  }
+
+  // Legs and boots.
+  const legY = py + 8;
+  g.fillStyle = '#8fb3d4';
+  g.fillRect(px - 5, legY + (step > 0 ? -1 : 0), 4, 6);
+  g.fillRect(px + 1, legY + (step < 0 ? -1 : 0), 4, 6);
+  g.fillStyle = '#2b4a75';
+  g.fillRect(px - 5, legY + 4 + (step > 0 ? -1 : 0), 4, 2);
+  g.fillRect(px + 1, legY + 4 + (step < 0 ? -1 : 0), 4, 2);
+
+  // Coolant tank behind the body (unless facing away, where it's drawn in front).
+  if (f !== 'up') {
+    g.fillStyle = '#4f7fb0';
+    if (f === 'left') g.fillRect(px + 3, py - 6, 6, 10);
+    else if (f === 'right') g.fillRect(px - 9, py - 6, 6, 10);
+    else g.fillRect(px - 6, py - 6, 12, 3);
+  }
+
+  // Suit body with a dark outline for contrast on bright ice.
+  g.fillStyle = '#16294d';
+  g.fillRect(px - 8, py - 5, 16, 14);
+  g.fillStyle = '#d6ecfb';
+  g.fillRect(px - 7, py - 4, 14, 12);
+  g.fillStyle = '#a8c8e2';
+  g.fillRect(px + 3, py - 4, 4, 12);
+  g.fillStyle = '#3b5f8c';
+  g.fillRect(px - 7, py + 4, 14, 2);
+  g.fillStyle = blink ? C.violet : C.violetDim;     // belt status light
+  g.fillRect(px + 3, py + 4, 2, 2);
+  g.fillStyle = '#9cbbd6';                           // shoulder pads
+  g.fillRect(px - 9, py - 5, 4, 3);
+  g.fillRect(px + 5, py - 5, 4, 3);
+
+  // Arms swing opposite to legs.
+  const swing = p.moving ? Math.round(step * 1.5) : 0;
+  g.fillStyle = '#c2dcf0';
+  g.fillRect(px - 10, py - 3 + swing, 3, 8);
+  g.fillRect(px + 7, py - 3 - swing, 3, 8);
+
+  if (f === 'up') {
+    g.fillStyle = '#4f7fb0';
+    g.fillRect(px - 5, py - 4, 10, 9);
+    g.fillStyle = blink ? C.cyan : C.cyanDim;
+    g.fillRect(px - 1, py - 2, 2, 4);
+  } else {
+    g.fillStyle = blink ? C.cyan : C.cyanDim;   // chest status light
+    g.fillRect(px - 2, py - 1, 3, 3);
+  }
+
+  // Helmet with collar ring and outline.
+  g.fillStyle = '#5f86ad';
+  g.fillRect(px - 5, py - 5, 10, 2);
+  g.fillStyle = '#16294d';
+  g.beginPath();
+  g.arc(px, py - 11, 9, 0, Math.PI * 2);
+  g.fill();
+  const hg = g.createRadialGradient(px - 3, py - 14, 1, px, py - 11, 9);
+  hg.addColorStop(0, '#ffffff');
+  hg.addColorStop(1, '#c9e2f5');
+  g.fillStyle = hg;
+  g.beginPath();
+  g.arc(px, py - 11, 8, 0, Math.PI * 2);
+  g.fill();
+
+  // Visor glows cyan; hidden when facing away.
+  if (f !== 'up') {
+    g.save();
+    g.shadowColor = C.cyan;
+    g.shadowBlur = 6;
+    const vx = f === 'down' ? px - 5 : f === 'left' ? px - 7 : px;
+    const vw = f === 'down' ? 10 : 7;
+    const vg = g.createLinearGradient(0, py - 14, 0, py - 8);
+    vg.addColorStop(0, '#7ff3ff');
+    vg.addColorStop(1, '#1690b8');
+    g.fillStyle = vg;
+    pathRoundRect(g, vx, py - 14, vw, 6, 2);
+    g.fill();
+    g.restore();
+    g.fillStyle = '#ffffff';
+    const hx = f === 'left' ? px - 6 : f === 'right' ? px + 1 : px - 4;
+    g.fillRect(hx, py - 13, 2, 1);
+  } else {
+    g.fillStyle = '#b5d3ea';
+    g.fillRect(px - 1, py - 18, 2, 12);
+  }
+
+  // Antenna with blinking tip.
+  g.fillStyle = '#7fa9cc';
+  g.fillRect(px + 4, py - 23, 1, 5);
+  g.fillStyle = blink ? C.cyan : '#5aa0c0';
+  g.fillRect(px + 3, py - 25, 3, 2);
+
+  // Strike mallet swings out toward the bell during a strike.
+  if (p.striking) {
+    const v = FACING_VEC[f];
+    const reach = 10 + 6 * Math.sin(Math.PI * (1 - p.strikeT / STRIKE_DURATION));
+    g.strokeStyle = '#9cc8ec';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(px, py);
+    g.lineTo(px + v[0] * reach, py - 4 + v[1] * reach);
+    g.stroke();
+    g.fillStyle = C.frost;
+    g.fillRect(px + v[0] * reach - 2, py - 6 + v[1] * reach, 4, 4);
+  }
+  ctx.restore();
+}
+
+function drawParticles() {
+  for (const pt of game.particles) {
+    const k = pt.age / pt.life;
+    ctx.globalAlpha = 1 - k;
+    ctx.fillStyle = pt.color;
+    if (pt.kind === 'shard') {
+      ctx.save();
+      ctx.translate(pt.x, pt.y);
+      ctx.rotate(pt.rot);
+      ctx.beginPath();
+      ctx.moveTo(-pt.size, pt.size * 0.6);
+      ctx.lineTo(pt.size, pt.size * 0.4);
+      ctx.lineTo(0, -pt.size);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else if (pt.kind === 'puff') {
+      ctx.globalAlpha = 0.28 * (1 - k);
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 2 + k * 6, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillRect(Math.round(pt.x), Math.round(pt.y), 2, 2);
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawSnow() {
+  for (const s of game.snow) {
+    ctx.fillStyle = `rgba(232,247,255,${s.alpha})`;
+    ctx.fillRect(Math.round(s.x), Math.round(s.y), s.size, s.size);
+  }
+  for (const m of game.motes) {
+    const a = 0.25 + 0.2 * Math.sin(m.phase * 1.3);
+    ctx.fillStyle = m.violet ? `rgba(138,127,196,${a * 0.5})` : `rgba(160,235,255,${a * 0.45})`;
+    ctx.beginPath();
+    ctx.arc(m.x, m.y, m.r * 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = m.violet ? `rgba(200,190,255,${a + 0.2})` : `rgba(232,247,255,${a + 0.25})`;
+    ctx.beginPath();
+    ctx.arc(m.x, m.y, m.r * 0.8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** Generic pixel-style button with hover glow. */
+function drawButton(b) {
+  if (b.card !== undefined) {
+    drawLevelCard(b);
+    return;
+  }
+  const hover = input.mouse.inside && pointInRect(input.mouse.x, input.mouse.y, b);
+  const pressed = game.pressed && game.pressed.btn === b && game.uiTime - game.pressed.at < 0.16;
+  const label = typeof b.label === 'function' ? b.label() : b.label;
+  ctx.save();
+  if (pressed) {
+    // Press feedback: sink 1px and flash brighter.
+    ctx.translate(0, 1);
+  }
+  ctx.save();
+  if (hover || pressed) {
+    ctx.shadowColor = C.cyan;
+    ctx.shadowBlur = pressed ? 24 : 16;
+  }
+  ctx.fillStyle = pressed ? '#24518f' : hover ? '#16386a' : '#0d2147';
+  ctx.fillRect(b.x, b.y, b.w, b.h);
+  ctx.restore();
+  if (b.icon) {
+    drawButtonIcon(b, hover);
+    ctx.restore();
+    if (hover && b.tip) {
+      ctx.font = `bold 10px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(4,9,21,0.9)';
+      const tw = ctx.measureText(b.tip).width + 10;
+      ctx.fillRect(b.x + b.w / 2 - tw / 2, b.y + b.h + 4, tw, 15);
+      ctx.fillStyle = C.text;
+      ctx.fillText(b.tip, b.x + b.w / 2, b.y + b.h + 12);
+    }
+    return;
+  }
+  ctx.strokeStyle = hover ? '#a0f5ff' : C.cyan;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2);
+  ctx.fillStyle = C.bgDeep;                       // notched pixel corners
+  ctx.fillRect(b.x, b.y, 3, 3);
+  ctx.fillRect(b.x + b.w - 3, b.y, 3, 3);
+  ctx.fillRect(b.x, b.y + b.h - 3, 3, 3);
+  ctx.fillRect(b.x + b.w - 3, b.y + b.h - 3, 3, 3);
+  ctx.fillStyle = hover ? '#ffffff' : C.text;
+  ctx.font = `bold ${b.big ? 22 : b.small ? 13 : 15}px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 1);
+  ctx.restore();
+}
+
