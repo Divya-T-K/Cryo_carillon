@@ -2517,3 +2517,158 @@ function drawGate(gt) {
   }
   ctx.restore();
 }
+
+/** Fracture overlays: pulsing countdown while warning, a chasm once active. */
+function drawFractures() {
+  for (const [ch, tiles] of Object.entries(game.level.fractures)) {
+    const state = game.fractureStates[ch];
+    if (state === 'dormant') continue;
+    const n = turnsUntilFracture(ch);
+    const warnTurns = Math.max(1, game.level.def.fractures[ch].warnTurns);
+    for (const tl of tiles) {
+      const x = BOARD_X + tl.col * TILE;
+      const y = BOARD_Y + tl.row * TILE;
+      if (state === 'warning') {
+        const urgency = clamp(1 - (n - 1) / warnTurns, 0, 1);   // pulses faster as it nears
+        const pulse = 0.5 + 0.5 * Math.sin(game.time * (4 + urgency * 9));
+        ctx.fillStyle = `rgba(255,90,122,${0.10 + 0.22 * pulse})`;
+        ctx.fillRect(x + 2, y + 2, TILE - 4, TILE - 4);
+        ctx.save();
+        ctx.shadowColor = C.danger;
+        ctx.shadowBlur = 6;
+        ctx.strokeStyle = `rgba(255,200,210,${0.5 + 0.5 * pulse})`;
+        ctx.lineWidth = 1.5;
+        // Cracks spread further each warning turn (full length on the last one).
+        const grow = clamp((warnTurns - n + 1) / warnTurns, 0.25, 1);
+        strokeCracksPartial(ctx, x, y, fractureCracks(tl.col, tl.row), grow);
+        ctx.restore();
+        ctx.strokeStyle = `rgba(255,198,90,${0.4 + 0.4 * pulse})`;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x + 3, y + 3, TILE - 6, TILE - 6);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `bold 13px ${FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(n), x + TILE / 2, y + TILE / 2 + 1);
+      } else {
+        const since = game.time - (game.fractureActivatedAt[ch] ?? -10);
+        drawChasm(x, y, tl, clamp(since / 0.3, 0, 1));
+      }
+    }
+  }
+}
+
+/** A jagged hole through the ice; k (0..1) grows it open after activation. */
+/** Draws the first `frac` (0..1) of every crack polyline, growing outward from the centre. */
+function strokeCracksPartial(g, x, y, lines, frac) {
+  g.beginPath();
+  for (const pts of lines) {
+    const segs = (pts.length - 1) * frac;
+    g.moveTo(x + pts[0][0], y + pts[0][1]);
+    for (let i = 1; i < pts.length; i++) {
+      const f = clamp(segs - (i - 1), 0, 1);
+      if (f <= 0) break;
+      const [ax, ay] = pts[i - 1];
+      const [bx, by] = pts[i];
+      g.lineTo(x + lerp(ax, bx, f), y + lerp(ay, by, f));
+    }
+  }
+  g.stroke();
+}
+
+function drawChasm(x, y, tl, k) {
+  const rng = mulberry32(tl.col * 131 + tl.row * 977);
+  const radius = lerp(4, TILE / 2 + 1, k);
+  const cx = x + TILE / 2;
+  const cy = y + TILE / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, TILE, TILE);
+  ctx.clip();
+  ctx.beginPath();
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const rr = radius * (0.85 + rng() * 0.35);
+    const px = cx + Math.cos(a) * rr;
+    const py = cy + Math.sin(a) * rr;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = '#02050c';
+  ctx.fill();
+  ctx.strokeStyle = '#bfe9ff';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  // Depth: violet light far below, cyan near the rim.
+  const glow = ctx.createRadialGradient(cx, cy, 1, cx, cy, radius);
+  glow.addColorStop(0, 'rgba(138,127,196,0.35)');
+  glow.addColorStop(0.6, 'rgba(56,232,255,0.10)');
+  glow.addColorStop(1, 'rgba(56,232,255,0)');
+  ctx.fillStyle = glow;
+  ctx.fill();
+  // Fresh break: cracks race out across the surrounding ice.
+  if (k < 1) {
+    ctx.strokeStyle = `rgba(232,247,255,${1 - k})`;
+    ctx.lineWidth = 1;
+    strokeCracksPartial(ctx, x, y, fractureCracks(tl.col, tl.row), 0.4 + 0.6 * k);
+  }
+  ctx.restore();
+}
+
+function drawRings() {
+  ctx.save();
+  for (const r of game.rings) {
+    if (r.age < r.delay) continue;
+    const k = (r.age - r.delay) / r.life;
+    const rad = lerp(r.r0, r.r1, 1 - (1 - k) * (1 - k));
+    ctx.globalAlpha = Math.max(0, 1 - k);
+    ctx.strokeStyle = r.color;
+    ctx.lineWidth = r.width;
+    ctx.beginPath();
+    if (r.wavy) {
+      // Sound wave: the ring ripples, settling as it spreads.
+      const amp = 3 * (1 - k);
+      for (let i = 0; i <= 48; i++) {
+        const a = (i / 48) * Math.PI * 2;
+        const rr = rad + Math.sin(a * 9 + r.age * 26) * amp;
+        const px = r.x + Math.cos(a) * rr;
+        const py = r.y + Math.sin(a) * rr;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+    } else {
+      ctx.arc(r.x, r.y, rad, 0, Math.PI * 2);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Floating feedback text, outlined for legibility and kept on-screen. */
+function drawFloaters() {
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  for (const f of game.floaters) {
+    const k = f.age / f.life;
+    ctx.globalAlpha = k < 0.7 ? 1 : 1 - (k - 0.7) / 0.3;
+    ctx.font = `bold ${f.size}px ${FONT}`;
+    const w = ctx.measureText(f.text).width;
+    const x = clamp(f.x, w / 2 + 6, VIEW_W - w / 2 - 6);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(3,7,15,0.9)';
+    ctx.strokeText(f.text, x, f.y);
+    ctx.fillStyle = f.color;
+    ctx.fillText(f.text, x, f.y);
+  }
+  ctx.restore();
+}
+
+function drawFlash() {
+  if (!game.flash) return;
+  const a = 0.3 * (1 - game.flash.t / game.flash.life);
+  ctx.fillStyle = `rgba(${game.flash.color},${a})`;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+}
