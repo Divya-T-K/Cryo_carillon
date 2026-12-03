@@ -2206,3 +2206,146 @@ function drawBorderConduits(g) {
     for (let x = TILE; x < span; x += 80) g.fillRect(x, yy - 2, 4, 10);
   }
 }
+
+/** Draws a tuned bell centred at (cx, cy) with scale s and glow 0..1. */
+function drawBell(g, cx, cy, s, glow, style = DEFAULT_BELL_STYLE) {
+  g.save();
+  g.translate(cx, cy);
+  g.scale(s, s);
+  if (glow > 0) {
+    const rg = g.createRadialGradient(0, 0, 2, 0, 0, 24);
+    rg.addColorStop(0, `rgba(${style.rgb},${0.35 * glow})`);
+    rg.addColorStop(1, `rgba(${style.rgb},0)`);
+    g.fillStyle = rg;
+    g.fillRect(-24, -24, 48, 48);
+  }
+  const shape = BELL_SHAPES[style.shape] || BELL_SHAPES.classic;
+  g.fillStyle = '#5d7fa8';                        // crown
+  g.fillRect(-3, shape.crownY, 6, 4);
+  g.beginPath();                                  // bell body (shape-specific silhouette)
+  shape.path(g);
+  g.closePath();
+  const grad = g.createLinearGradient(-12, 0, 12, 0);
+  grad.addColorStop(0, style.body[0]);
+  grad.addColorStop(0.35, style.body[1]);
+  grad.addColorStop(0.6, style.body[2]);
+  grad.addColorStop(1, style.body[3]);
+  g.fillStyle = grad;
+  g.fill();
+  g.strokeStyle = '#1a3052';
+  g.lineWidth = 1;
+  g.stroke();
+  if (shape.lip) {
+    g.fillStyle = '#d9f1ff';                      // lip
+    g.fillRect(-shape.lip, 9, shape.lip * 2, 2);
+  }
+  g.fillStyle = 'rgba(232,247,255,0.55)';         // tuning bands
+  for (const [by, bw] of shape.bands) g.fillRect(-bw, by, bw * 2, 1.5);
+  g.fillStyle = '#f2fbff';                        // frost cap
+  g.fillRect(-6, shape.capY, 12, 2);
+  g.fillRect(-4, shape.capY + 2, 1, 2);
+  g.fillRect(3, shape.capY + 2, 1, 3);
+  if (shape.extra) shape.extra(g, style);
+  g.fillStyle = '#22385e';                        // clapper
+  g.fillRect(-1.5, 11, 3, 3);
+  g.restore();
+}
+
+/*
+  Bell silhouettes (bell-local units, mouth at y = 10):
+    classic  title-screen bell
+    tall     Bell A: slender, high-shouldered, two tuning bands
+    wide     Bell B: squat and broad, crowned with a frost crystal
+    tulip    Bell C: petal-cut mouth with frost spikes on the shoulder
+*/
+const BELL_SHAPES = {
+  classic: {
+    crownY: -15, capY: -12, lip: 13, bands: [[-1, 9]],
+    path(g) {
+      g.moveTo(-6, -11); g.quadraticCurveTo(-8, -11, -8, -6); g.lineTo(-9, 4);
+      g.quadraticCurveTo(-10, 8, -13, 10); g.lineTo(13, 10); g.quadraticCurveTo(10, 8, 9, 4);
+      g.lineTo(8, -6); g.quadraticCurveTo(8, -11, 6, -11);
+    },
+  },
+  tall: {
+    crownY: -18, capY: -15, lip: 10, bands: [[-7, 6], [1, 7]],
+    path(g) {
+      g.moveTo(-5, -14); g.quadraticCurveTo(-6.5, -14, -6.5, -9); g.lineTo(-7, 5);
+      g.quadraticCurveTo(-8, 8, -10, 10); g.lineTo(10, 10); g.quadraticCurveTo(8, 8, 7, 5);
+      g.lineTo(6.5, -9); g.quadraticCurveTo(6.5, -14, 5, -14);
+    },
+  },
+  wide: {
+    crownY: -10, capY: -7, lip: 15, bands: [[2, 12]],
+    path(g) {
+      g.moveTo(-8, -6); g.quadraticCurveTo(-11, -6, -11, -1); g.lineTo(-12, 5);
+      g.quadraticCurveTo(-13, 8, -15, 10); g.lineTo(15, 10); g.quadraticCurveTo(13, 8, 12, 5);
+      g.lineTo(11, -1); g.quadraticCurveTo(11, -6, 8, -6);
+    },
+    extra(g, style) {
+      // Frost crystal on the crown.
+      g.fillStyle = `rgba(${style.rgb},0.9)`;
+      g.beginPath(); g.moveTo(0, -18); g.lineTo(3, -13); g.lineTo(0, -9); g.lineTo(-3, -13); g.closePath(); g.fill();
+      g.fillStyle = '#ffffff';
+      g.fillRect(-0.5, -16, 1, 4);
+    },
+  },
+  tulip: {
+    crownY: -15, capY: -12, lip: 0, bands: [[-2, 8]],
+    path(g) {
+      g.moveTo(-6, -11); g.quadraticCurveTo(-9, -11, -9, -5); g.lineTo(-9, 3);
+      g.quadraticCurveTo(-9, 6, -13, 7); g.lineTo(-12, 10); g.lineTo(-7, 8); g.lineTo(-3.5, 11);
+      g.lineTo(0, 8); g.lineTo(3.5, 11); g.lineTo(7, 8); g.lineTo(12, 10); g.lineTo(13, 7);
+      g.quadraticCurveTo(9, 6, 9, 3); g.lineTo(9, -5); g.quadraticCurveTo(9, -11, 6, -11);
+    },
+    extra(g) {
+      // Frost spikes on the shoulders.
+      g.fillStyle = '#e8f7ff';
+      for (const sx of [-8, -4, 4, 8]) {
+        g.beginPath(); g.moveTo(sx - 1.2, -9); g.lineTo(sx, -14 + Math.abs(sx) * 0.3); g.lineTo(sx + 1.2, -9); g.closePath(); g.fill();
+      }
+    },
+  },
+};
+
+/** Bells in the level: frame + animated bell with a soft resonance pulse. */
+function drawLevelBells() {
+  for (const b of game.level.bells) {
+    const x = BOARD_X + b.col * TILE;
+    const y = BOARD_Y + b.row * TILE;
+    ctx.fillStyle = 'rgba(0,6,18,0.5)';
+    ctx.beginPath();
+    ctx.ellipse(x + TILE / 2, y + TILE - 5, 15, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2d4d7c';                    // frost-valve frame
+    ctx.fillRect(x + 4, y + 4, 3, TILE - 9);
+    ctx.fillRect(x + TILE - 7, y + 4, 3, TILE - 9);
+    ctx.fillRect(x + 4, y + 4, TILE - 8, 3);
+    ctx.fillStyle = '#8fb9e0';
+    ctx.fillRect(x + 4, y + 4, TILE - 8, 1);
+    const def = BELL_DEFS[b.id];
+    // Strike pulse: 1 right after a strike, fading to 0 over 1.2s.
+    const since = b.struckAt >= 0 ? game.time - b.struckAt : 99;
+    const pulse = since < 1.2 ? 1 - since / 1.2 : 0;
+    const swing = Math.sin(game.time * 1.6 + b.index * 0.9) * 0.6 + Math.sin(since * 24) * pulse * 3;
+    const glow = 0.4 + 0.25 * Math.sin(game.time * 2 + b.index) + pulse * 0.9;
+    // Bells outside the active chord's lane are dimmed so the current target reads on the board.
+    const chord = activeChord();
+    const offLane = chord && chord.lane && !bellInLane(b, chord);
+    ctx.save();
+    if (offLane && pulse === 0) ctx.globalAlpha = 0.4;
+    drawBell(ctx, x + TILE / 2 + swing, y + TILE / 2 + 1, 0.85, offLane ? 0.1 : glow, def);
+    ctx.restore();
+    // Letter plate so each tuned bell is identifiable at a glance.
+    ctx.fillStyle = 'rgba(4,9,21,0.9)';
+    ctx.fillRect(x + TILE - 15, y + TILE - 15, 12, 12);
+    ctx.strokeStyle = def.color;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + TILE - 14.5, y + TILE - 14.5, 11, 11);
+    ctx.fillStyle = def.color;
+    ctx.font = `bold 10px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(b.id, x + TILE - 9, y + TILE - 8.5);
+  }
+}
