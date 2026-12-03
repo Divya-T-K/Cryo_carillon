@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cryo Carillon</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #03070f;
+    overflow: hidden;
+  }
+  body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #game {
+    display: block;
+    background: #070f24;
+    box-shadow: 0 0 48px rgba(56, 232, 255, 0.12);
+    touch-action: none;           /* pointer events handle touch without scrolling */
+    outline: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="game" tabindex="0" aria-label="Cryo Carillon game"></canvas>
+<script>
+'use strict';
+
+/* ==========================================================================
+   CRYO CARILLON — Phase 1 foundation
+   --------------------------------------------------------------------------
+   Sections:
+     1. Config & palette
+     2. Level data & tile definitions
+     3. Game state
+     4. Utilities
+     5. Canvas setup & responsive scaling
+     6. Level loading, grid queries, pathfinding
+     7. Player movement
+     8. State transitions
+    8b. Turn system: moves, bell strikes, chord validation, frost fractures
+    8c. Feedback effects (rings, floating text, shake, flash) & Web Audio
+     9. Input (keyboard + pointer)
+    10. Update loop
+    11. Rendering (level cache, world, player, HUD, screens)
+    12. Main loop bootstrap
+   Phase 2 adds three tuned bells (A/B/C), exact-order chord validation that
+   unseals the acoustic gate and refunds moves, and turn-driven frost fractures.
+   Phase 3 adds the two-stage campaign: a tutorial vault with contextual tips,
+   a split-lane vault with two sequential chords/gates, and cycling fractures.
+   Level 1 "THE FIRST RESONANCE" is a 12x8 tutorial room; boards smaller than
+   24x13 are scaled to fit (computeBoardView), and levels may set maxMoves.
+   Level 2 "THE FRACTURED SYMPHONY" is a 14x9 two-lane vault: lane-bound chords
+   (A>C>B north opens Gate 1, C>B>A south opens Gate 2), a dual-target HUD, and
+   an exit that unseals only after both gates are open.
+   ========================================================================== */
+
+/* ---------- 1. Config & palette ---------- */
+const VIEW_W = 960;              // fixed logical canvas width
+const VIEW_H = 600;              // fixed logical canvas height
+const TILE = 40;                 // tile size in world units (one tile = 40 world px)
+const MAX_COLS = 24;             // largest board: 24 * 40 = 960
+const MAX_ROWS = 13;             // largest board: 13 * 40 = 520
+let COLS = MAX_COLS;             // current level's columns (set by loadLevel)
+let ROWS = MAX_ROWS;             // current level's rows    (set by loadLevel)
+const HUD_H = 60;                // HUD bar height
+const BOARD_X = 0;               // world origin of the board
+const BOARD_Y = 64;              // world origin of the board (also the board area's top on screen)
+const BOARD_BOTTOM = 584;        // bottom of the on-screen board area (footer below)
+const TIP_BAR_H = 40;            // space reserved under the board for tutorial tips
+/*
+  World → screen: the board is drawn in world units (TILE = 40) and then fitted
+  into the board area. A 24x13 level maps 1:1 (scale 1); smaller levels such as
+  the 12x8 tutorial are scaled up and centred. See computeBoardView().
+*/
+const board = { x: 0, y: BOARD_Y, scale: 1 };
+const MOVE_DURATION = 0.12;      // seconds to slide one tile
+const BUMP_DURATION = 0.16;      // seconds for the "bumped a wall" nudge
+const MAX_DT = 0.05;             // clamp delta time (tab switches, hitches)
+const FONT = '"Courier New", Courier, monospace';
+const STRIKE_DURATION = 0.26;    // input lock while a bell strike animates
+const FLOATER_LIFE = 1.1;        // default seconds floating text stays visible
+const HINT_COOLDOWN = 1.2;       // min seconds between repeated hint floaters
+const HUD_CHORD_X = 318;         // HUD layout: chord block
+const HUD_CHORD_W = 200;
+const HUD_MOVES_X = 546;         // HUD layout: move budget block
+const HUD_MOVES_W = 240;
+
+const C = {
+  bgDeep: '#03070f',
+  bgNavy: '#0a1530',
+  navy: '#0f1f42',
+  hudTop: '#0c1a38',
+  hudBottom: '#07112a',
+  ice: '#0f2d52',
+  iceLight: '#1b4a7a',
+  iceDark: '#0a2140',
+  plate: '#14254a',
+  plateEdge: '#203a68',
+  wallTop: '#1b3160',
+  wallPanel: '#213a6e',
+  wallFace: '#0e1d3d',
+  wallBrick: '#15295a',
+  frost: '#e8f7ff',
+  cyan: '#38e8ff',
+  cyanDim: '#1c7f9a',
+  text: '#d8f3ff',
+  textDim: '#7aa6c8',
+  warn: '#ffc65a',
+  danger: '#ff5a7a',
+  violet: '#8a7fc4',     // muted violet accent (machinery lights, depth glows)
+  violetDim: '#3f3a6e',
+  good: '#7dffb2',
+};
+
+/*
+  Tuned bells. Pitches form a C-major triad (C5, E5, G5) so the target chord
+  resolves cleanly. `body` holds the bell's metal gradient stops.
+*/
+const BELL_DEFS = {
+  // shape: each bell has its own silhouette so they read apart at a glance.
+  A: { freq: 523.25, color: '#5ad1ff', rgb: '90,209,255', shape: 'tall',
+       body: ['#2f5f9c', '#bfe6ff', '#6fb6ee', '#1f3f70'] },
+  B: { freq: 659.25, color: '#c08cff', rgb: '192,140,255', shape: 'wide',
+       body: ['#5a3d93', '#e6d4ff', '#a982e6', '#36246a'] },
+  C: { freq: 783.99, color: '#7dffb2', rgb: '125,255,178', shape: 'tulip',
+       body: ['#2c7a62', '#d4ffe9', '#74d9ad', '#1a4d3f'] },
+};
+const DEFAULT_BELL_STYLE = { rgb: '56,232,255', body: ['#3d5f8c', '#b8dcf5', '#7ea6cf', '#2c4a74'] };
+
+/* ---------- 2. Level data & tile definitions ---------- */
+/*
+  Tile legend:
+    #  vault wall (solid)
+    =  frost-valve pipe (solid, glowing)
+    .  icy floor
+    c  carillon platform floor (central puzzle room)
+    A B C  tuned bells on frost-valve frames (solid; strike from an adjacent tile)
+    1 2 3  brittle frost fracture, grouped by digit; timing set in level.fractures
+    S  cryo pod / player start
+    G H  acoustic gates (barriers; each sealed until its chord is rung, then walkable for good)
+    E  exit acoustic gate. If a chord targets it, that chord opens it; otherwise it
+       opens only once EVERY chord in the level is complete. Stepping in clears the stage.
+*/
+const TILE_DEFS = {
+  '#': { name: 'wall',     solid: true  },
+  '=': { name: 'pipe',     solid: true  },
+  '.': { name: 'ice',      solid: false },
+  'c': { name: 'platform', solid: false },
+  'A': { name: 'bell',     solid: true,  bell: 'A' },
+  'B': { name: 'bell',     solid: true,  bell: 'B' },
+  'C': { name: 'bell',     solid: true,  bell: 'C' },
+  '1': { name: 'fracture', solid: false, fracture: true },
+  '2': { name: 'fracture', solid: false, fracture: true },
+  '3': { name: 'fracture', solid: false, fracture: true },
+  'S': { name: 'start',    solid: false },
+  'G': { name: 'gate',     solid: false, gate: true },               // blocked while sealed (see isWalkable)
+  'H': { name: 'gate',     solid: false, gate: true },               // second chord gate
+  'E': { name: 'exit',     solid: false, gate: true, exit: true },   // blocked while sealed
+};

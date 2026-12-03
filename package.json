@@ -1,0 +1,13 @@
+{
+  "name": "cryo-carillon",
+  "version": "1.0.0",
+  "private": true,
+  "description": "2D survival puzzle in HTML5 Canvas: strike tuned bells to ring chords that open acoustic gates.",
+  "scripts": {
+    "solve": "node tools/solve-levels.js",
+    "test": "node tools/solve-levels.js && node tests/qa-checklist.test.js"
+  },
+  "devDependencies": {
+    "playwright": "1.47.2"
+  }
+}
