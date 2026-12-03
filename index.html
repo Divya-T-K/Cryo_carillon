@@ -1364,3 +1364,224 @@ function startAmbient() {
   [o1, o2, lfo].forEach(o => o.start(t));
   audio.ambient = { g, nodes: [o1, o2, lfo] };
 }
+
+/** Fades the hum out and releases its nodes (level end, pause, menus). */
+function stopAmbient() {
+  const a = audio.ambient;
+  if (!a || !audio.ctx) return;
+  const t = audio.ctx.currentTime;
+  a.g.gain.cancelScheduledValues(t);
+  a.g.gain.setTargetAtTime(0.0001, t, 0.15);
+  a.nodes.forEach(n => n.stop(t + 0.8));
+  audio.ambient = null;
+}
+
+function playDissonance() {
+  const lp = { type: 'lowpass', freq: 900 };
+  voice(110, { type: 'sawtooth', gain: 0.08, decay: 0.45, delay: 0.12, filter: lp });
+  voice(116.5, { type: 'sawtooth', gain: 0.08, decay: 0.45, delay: 0.12, filter: lp });
+}
+
+/** Harmonic sequence: arpeggiate the chord, then ring all three together an octave up. */
+function playChordMatch(chord) {
+  chord.sequence.forEach((id, i) => playBell(BELL_DEFS[id].freq, 0.22 + i * 0.11));
+  chord.sequence.forEach(id => voice(BELL_DEFS[id].freq * 2, { gain: 0.05, decay: 1.6, delay: 0.62, attack: 0.02 }));
+}
+
+function playGateOpen() {
+  voice(180, { type: 'triangle', gain: 0.12, decay: 0.9, delay: 0.55, endFreq: 720 });
+}
+
+function playWarning() {
+  voice(880, { type: 'square', gain: 0.035, decay: 0.1 });
+  voice(880, { type: 'square', gain: 0.035, decay: 0.1, delay: 0.17 });
+}
+
+function playCrack() {
+  noiseBurst({ gain: 0.3, decay: 0.35, highpass: 600 });
+  voice(70, { gain: 0.25, decay: 0.4, endFreq: 40 });
+}
+
+function playLoseSound() {
+  voice(220, { type: 'triangle', gain: 0.12, decay: 1.2, delay: 0.1, endFreq: 80 });
+}
+
+function playWinSound() {
+  [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => playBell(f, i * 0.12));
+}
+
+/* Buttons live in logical coordinates; the active set depends on state. */
+const BUTTONS = {
+  start:   { label: 'START GAME',  x: VIEW_W / 2 - 120, y: 352, w: 240, h: 54, action: startGame, big: true },
+  levels:  { label: 'SELECT LEVEL', x: VIEW_W / 2 - 120, y: 416, w: 240, h: 40, action: () => goToLevelSelect() },
+  // HUD controls (top right): pause, sound, restart.
+  pause:   { icon: 'pause', x: VIEW_W - 166, y: 12, w: 36, h: 36, action: () => togglePause(), tip: 'PAUSE [P]' },
+  sound:   { icon: 'sound', x: VIEW_W - 126, y: 12, w: 36, h: 36, action: () => toggleMute(), tip: 'SOUND [M]' },
+  restart: { label: 'RESTART', x: VIEW_W - 86, y: 12, w: 74, h: 36, action: restartLevel, small: true },
+  // Pause menu.
+  resumeP:  { label: 'RESUME',       x: VIEW_W / 2 - 176, y: 300, w: 166, h: 44, action: () => togglePause() },
+  restartP: { label: 'RESTART',      x: VIEW_W / 2 + 10,  y: 300, w: 166, h: 44, action: restartLevel },
+  levelsP:  { label: 'LEVEL SELECT', x: VIEW_W / 2 - 176, y: 354, w: 166, h: 44, action: () => goToLevelSelect() },
+  titleP:   { label: 'TITLE',        x: VIEW_W / 2 + 10,  y: 354, w: 166, h: 44, action: goToTitle },
+  // Level select: one card per level, plus back.
+  card0:   { card: 0, x: 110, y: 138, w: 350, h: 330, action: () => startLevel(0) },
+  card1:   { card: 1, x: 500, y: 138, w: 350, h: 330, action: () => startLevel(1) },
+  back:    { label: 'BACK', x: VIEW_W / 2 - 80, y: 492, w: 160, h: 40, action: goToTitle },
+  retry:   { label: 'RETRY',       x: VIEW_W / 2 - 176, y: 368, w: 166, h: 46, action: restartLevel },
+  title:   { label: 'TITLE',       x: VIEW_W / 2 + 10,  y: 368, w: 166, h: 46, action: goToTitle },
+  // Three-button row on the LOSE screen past Level 1: retry this level, restart from Level 1, title.
+  retry3:  { label: 'RETRY',       x: VIEW_W / 2 - 255, y: 368, w: 166, h: 46, action: restartLevel },
+  // WIN screen row: continue (or play again from Level 1), replay this level, title.
+  winNext3: { label: () => (hasNextLevel() ? 'CONTINUE' : 'PLAY AGAIN'),
+              x: VIEW_W / 2 - 255, y: 368, w: 166, h: 46, action: advanceOrReplay },
+  replay3: { label: 'REPLAY LEVEL', x: VIEW_W / 2 - 83, y: 368, w: 166, h: 46, action: restartLevel },
+  again3:  { label: 'PLAY AGAIN',  x: VIEW_W / 2 - 83,  y: 368, w: 166, h: 46, action: startGame },
+  title3:  { label: 'TITLE',       x: VIEW_W / 2 + 89,  y: 368, w: 166, h: 46, action: goToTitle },
+};
+
+function activeButtons() {
+  switch (game.state) {
+    case STATE.TITLE:   return [BUTTONS.start, BUTTONS.levels];
+    case STATE.LEVEL_SELECT: return [BUTTONS.card0, BUTTONS.card1, BUTTONS.back];
+    case STATE.PLAYING: return [BUTTONS.pause, BUTTONS.sound, BUTTONS.restart];
+    case STATE.PAUSED:
+      return [BUTTONS.pause, BUTTONS.sound, BUTTONS.resumeP, BUTTONS.restartP, BUTTONS.levelsP, BUTTONS.titleP];
+    case STATE.WIN:     return [BUTTONS.winNext3, BUTTONS.replay3, BUTTONS.title3];
+    case STATE.LOSE:
+      return game.levelIndex > 0 ? [BUTTONS.retry3, BUTTONS.again3, BUTTONS.title3] : [BUTTONS.retry, BUTTONS.title];
+    default:            return [];
+  }
+}
+
+function buttonAt(x, y) {
+  return activeButtons().find(b => pointInRect(x, y, b)) || null;
+}
+
+/* ---------- 9. Input ---------- */
+window.addEventListener('keydown', (e) => {
+  ensureAudio();
+  const dir = KEY_DIRS[e.code];
+  if (dir) {
+    e.preventDefault();
+    if (game.state === STATE.PLAYING && !e.repeat) {
+      input.dirStack = input.dirStack.filter(k => k !== e.code);
+      input.dirStack.push(e.code);
+      input.bufferedAction = { type: 'move', dir };   // guarantees quick taps register mid-slide
+    }
+    return;
+  }
+  if (e.code === 'KeyE') {
+    e.preventDefault();
+    if (game.state === STATE.PLAYING && !e.repeat) requestStrike(null);
+    return;
+  }
+  if (e.code === 'KeyM') {
+    toggleMute();
+    return;
+  }
+  if (e.code === 'KeyP' || e.code === 'Escape') {
+    if (game.state === STATE.PLAYING || game.state === STATE.PAUSED) {
+      e.preventDefault();
+      togglePause();
+      return;
+    }
+    if (e.code === 'Escape' && game.state !== STATE.TITLE) goToTitle();
+    return;
+  }
+  if (game.state === STATE.LEVEL_SELECT || game.state === STATE.TITLE) {
+    const n = { Digit1: 0, Digit2: 1, Numpad1: 0, Numpad2: 1 }[e.code];
+    if (n !== undefined && LEVELS[n]) {
+      startLevel(n);
+      return;
+    }
+  }
+  if (e.code === 'Enter' || e.code === 'Space') {
+    e.preventDefault();
+    if (game.state === STATE.TITLE) startGame();
+    else if (game.state === STATE.LEVEL_SELECT) startLevel(0);
+    else if (game.state === STATE.PAUSED) togglePause();
+    else if (game.state === STATE.WIN) advanceOrReplay();
+    else if (game.state === STATE.LOSE) restartLevel();
+    return;
+  }
+  if (e.code === 'KeyR' && game.state !== STATE.TITLE && game.state !== STATE.LEVEL_SELECT) {
+    restartLevel();
+  }
+});
+
+// Leaving the tab mid-level pauses the game (and its audio).
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && game.state === STATE.PLAYING) togglePause();
+});
+
+window.addEventListener('keyup', (e) => {
+  if (KEY_DIRS[e.code]) input.dirStack = input.dirStack.filter(k => k !== e.code);
+});
+
+window.addEventListener('blur', () => {
+  input.dirStack = [];
+  input.bufferedAction = null;
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  const p = toLogical(e);
+  input.mouse.x = p.x;
+  input.mouse.y = p.y;
+  input.mouse.inside = true;
+});
+
+canvas.addEventListener('pointerleave', () => {
+  input.mouse.inside = false;
+});
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  canvas.focus();
+  ensureAudio();
+  const p = toLogical(e);
+  input.mouse.x = p.x;
+  input.mouse.y = p.y;
+  input.mouse.inside = true;
+
+  const btn = buttonAt(p.x, p.y);
+  if (btn) {
+    game.pressed = { btn, at: game.uiTime };
+    game.uiRipples.push({ x: p.x, y: p.y, age: 0, life: 0.45 });
+    playClick();
+    btn.action();
+    return;
+  }
+  if (game.state === STATE.PLAYING) {
+    const tile = pointerTile(p.x, p.y);
+    if (!tile) return;
+    const pl = game.player;
+    const bell = bellAt(tile.col, tile.row);
+    if (bell) {
+      // Click a bell: walk to the nearest adjacent tile (if needed), then strike it.
+      const toBell = planToBell(bell);
+      if (!toBell) {
+        const c = tileCenter(bell.col, bell.row);
+        showHint('NO PATH TO BELL', c.x, c.y - 30, C.danger);
+        return;
+      }
+      game.path = toBell;
+      game.pendingStrike = bell;
+      input.bufferedAction = null;
+      return;
+    }
+    // Path is planned from the tile the player is heading to, so clicks mid-slide chain cleanly.
+    const path = findPath(pl.col, pl.row, tile.col, tile.row);
+    if (path && path.length) {
+      game.path = path;
+      game.pendingStrike = null;
+      input.bufferedAction = null;
+    } else if (!path) {
+      const c = tileCenter(tile.col, tile.row);
+      spawnParticles(c.x, c.y, 5, C.danger);
+      markInvalid(tile.col, tile.row);
+      if (isSealedGateTile(tile.col, tile.row)) {
+        showHint('GATE SEALED · RING THE CHORD', c.x, c.y - 30, C.warn);
+      }
+    }
+  }
+});
