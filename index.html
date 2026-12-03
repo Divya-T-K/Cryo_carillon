@@ -954,3 +954,106 @@ function validateChord(bell) {
   game.flash = { color: '255,90,122', t: 0, life: 0.3 };
   playDissonance();
 }
+
+/**
+ * Chord matched: unseal its gate, refund moves (capped at the budget), and
+ * advance to the next chord (if any). Refunds happen ONLY here.
+ */
+function completeChord(chord) {
+  game.gatesOpen[chord.gate] = true;
+  game.gateOpenedAt[chord.gate] = game.time;
+  game.chordIndex += 1;
+  game.chordProgress = [];
+  game.chordFlash = { kind: 'complete', t: 0 };
+  const gained = refundMoves(chord.refund);
+  const p = game.player;
+  const pc = tileCenter(p.col, p.row);
+  spawnFloater('CHORD MATCH', pc.x, pc.y - 48, C.frost, 18, 1.5);
+  spawnFloater(gained > 0 ? `+${gained} MOVES` : 'BUDGET FULL', pc.x, pc.y - 26, '#7dffb2', 14, 1.5);
+  const chords = game.level.def.chords;
+  const label = chord.gate === 'E' ? 'EXIT GATE ONLINE'
+    : chords.length > 1 ? `GATE ${chords.indexOf(chord) + 1} ONLINE` : 'GATE ONLINE';
+  activateGateTiles(chord.gate, label);
+  // An exit no chord targets unseals the moment the final chord lands.
+  if (game.chordIndex >= chords.length) {
+    for (const ex of new Set(game.level.gates.filter(g => TILE_DEFS[g.ch].exit && !game.gatesOpen[g.ch]).map(g => g.ch))) {
+      game.gatesOpen[ex] = true;
+      game.gateOpenedAt[ex] = game.time + 0.35;   // trails the chord gate's animation slightly
+      activateGateTiles(ex, 'EXIT OPEN', 58);   // stacked above the chord gate's label
+    }
+  }
+  const next = activeChord();
+  if (next) spawnFloater(`NEXT CHORD: ${next.sequence.join(' > ')}`, pc.x, pc.y - 70, C.warn, 14, 2.2);
+  game.flash = { color: '56,232,255', t: 0, life: 0.5 };
+  playChordMatch(chord);
+  playGateOpen();
+}
+
+/** Activation burst + label on every tile of a gate char. */
+function activateGateTiles(ch, label, dy = 34) {
+  for (const gt of game.level.gates.filter(g => g.ch === ch)) {
+    const g = tileCenter(gt.col, gt.row);
+    spawnRing(g.x, g.y, C.cyan, 10, 96, 1.1, 4);
+    spawnRing(g.x, g.y, C.frost, 8, 60, 0.9, 2);
+    spawnParticles(g.x, g.y, 18, C.cyan);
+    spawnFloater(label, g.x, g.y - dy, C.cyan, 14, 1.8);
+  }
+}
+
+/**
+ * Deterministic state of a fracture group at a given turn (see the level
+ * config notes): 'dormant' | 'warning' | 'active'. Supports one-shot and
+ * cycling groups.
+ */
+function fractureStateAt(ch, turn) {
+  const cfg = game.level.def.fractures[ch];
+  const first = cfg.activateTurn;
+  if (turn < first) return turn >= first - cfg.warnTurns ? 'warning' : 'dormant';
+  if (!cfg.activeTurns) return 'active';
+  const period = cfg.activeTurns + cfg.restTurns;
+  const phase = (turn - first) % period;
+  if (phase < cfg.activeTurns) return 'active';
+  return period - phase <= cfg.warnTurns ? 'warning' : 'dormant';
+}
+
+function fractureState(ch) {
+  return fractureStateAt(ch, game.turn);
+}
+
+/** Per-turn cache for the countdown lookups below (rebuilt when the turn or level changes). */
+const fracCache = { level: null, turn: -1, until: {}, refreeze: {} };
+function fracCacheFresh() {
+  if (fracCache.level !== game.level || fracCache.turn !== game.turn) {
+    fracCache.level = game.level;
+    fracCache.turn = game.turn;
+    fracCache.until = {};
+    fracCache.refreeze = {};
+  }
+  return fracCache;
+}
+
+/** Turns until the group is next broken (0 if broken now, Infinity if never). */
+function turnsUntilFracture(ch) {
+  const fc = fracCacheFresh();
+  if (fc.until[ch] !== undefined) return fc.until[ch];
+  let res = Infinity;
+  for (let k = 0; k <= 400; k++) {
+    if (fractureStateAt(ch, game.turn + k) === 'active') { res = k; break; }
+  }
+  fc.until[ch] = res;
+  return res;
+}
+
+/** Turns until a broken cycling group refreezes (Infinity for one-shot groups). */
+function turnsUntilRefreeze(ch) {
+  const fc = fracCacheFresh();
+  if (fc.refreeze[ch] !== undefined) return fc.refreeze[ch];
+  let res = Infinity;
+  if (game.level.def.fractures[ch].activeTurns) {
+    for (let k = 0; k <= 400; k++) {
+      if (fractureStateAt(ch, game.turn + k) !== 'active') { res = k; break; }
+    }
+  }
+  fc.refreeze[ch] = res;
+  return res;
+}
