@@ -1585,3 +1585,221 @@ canvas.addEventListener('pointerdown', (e) => {
     }
   }
 });
+
+/** Board tile under a logical (screen) point, or null outside the board. */
+function pointerTile(x, y) {
+  const w = screenToWorld(x, y);
+  const col = Math.floor((w.x - BOARD_X) / TILE);
+  const row = Math.floor((w.y - BOARD_Y) / TILE);
+  if (col < 0 || row < 0 || col >= COLS || row >= ROWS) return null;
+  return { col, row };
+}
+
+/* ---------- 10. Update ---------- */
+/**
+ * Two clocks: `uiTime` always runs (menus, buttons, overlays); `time` is the
+ * world clock and stops while paused and once a level has ended, so the vault
+ * freezes instead of animating behind the result screen.
+ */
+function update(dt) {
+  game.uiTime += dt;
+  game.stateTimer += dt;
+  updateUiEffects(dt);
+  updateCursor();
+  if (game.state === STATE.PAUSED) return;
+  const worldLive = game.state === STATE.PLAYING || game.state === STATE.TITLE || game.state === STATE.LEVEL_SELECT;
+  if (worldLive) game.time += dt;
+  updateSnow(dt);
+  updateParticles(dt);
+  updateEffects(dt);
+  if (game.state === STATE.PLAYING) updatePlaying(dt);
+}
+
+/** Per-frame gameplay: advance the current action, then start the next one when idle. */
+function updatePlaying(dt) {
+  const p = game.player;
+  if (game.bannerTimer > 0) game.bannerTimer = Math.max(0, game.bannerTimer - dt);
+  if (p.bumpT > 0) p.bumpT = Math.max(0, p.bumpT - dt);
+  if (!isBusy() && game.time - game.lastBreathAt > 1.8) {
+    game.lastBreathAt = game.time;
+    const pp = playerPixelPos();
+    const f = FACING_VEC[p.facing];
+    spawnPuff(pp.x + f[0] * 7, pp.y - 11 + Math.max(0, f[1]) * 3, f[0] * 10, -6);
+  }
+
+  if (p.striking) {
+    p.strikeT -= dt;
+    if (p.strikeT <= 0) {
+      p.strikeT = 0;
+      p.striking = false;
+    }
+  }
+
+  if (p.moving) {
+    p.t += dt / MOVE_DURATION;
+    p.walkPhase += dt * 26;
+    if (p.t >= 1) {
+      p.t = 1;
+      p.moving = false;
+      onPlayerArrive();
+      if (game.state !== STATE.PLAYING) return;
+    }
+  }
+
+  if (!isBusy()) processNextAction();
+  if (game.state === STATE.PLAYING) updateTutorial();
+
+  updateHover();
+}
+
+/**
+ * Hover preview. The path search only re-runs when the hovered tile, the
+ * player's tile, the turn (fractures/gates) or the chord stage changes; the
+ * hovered tile object is reused, so idle frames allocate nothing.
+ */
+function updateHover() {
+  const p = game.player;
+  const hc = game.hoverCache;
+  let col = -1;
+  let row = -1;
+  if (input.mouse.inside) {
+    const w = screenToWorld(input.mouse.x, input.mouse.y);
+    col = Math.floor((w.x - BOARD_X) / TILE);
+    row = Math.floor((w.y - BOARD_Y) / TILE);
+    if (col < 0 || row < 0 || col >= COLS || row >= ROWS) col = row = -1;
+  }
+  if (col < 0) {
+    game.hoverTile = null;
+    game.hoverBell = null;
+    game.hoverPath = null;
+    hc.col = -1;
+    return;
+  }
+  if (hc.col !== col || hc.row !== row || hc.pc !== p.col || hc.pr !== p.row || hc.turn !== game.turn || hc.ci !== game.chordIndex) {
+    hc.col = col; hc.row = row; hc.pc = p.col; hc.pr = p.row; hc.turn = game.turn; hc.ci = game.chordIndex;
+    hc.tile.col = col;
+    hc.tile.row = row;
+    hc.bell = bellAt(col, row);
+    hc.path = hc.bell ? planToBell(hc.bell) : findPath(p.col, p.row, col, row);
+  }
+  game.hoverTile = hc.tile;
+  game.hoverBell = hc.bell;
+  game.hoverPath = hc.path;
+}
+
+/**
+ * Starts exactly one action when the player is idle. Priority:
+ * buffered input > held direction key > click path step > pending click-strike.
+ */
+function processNextAction() {
+  const p = game.player;
+  const buffered = input.bufferedAction;
+  input.bufferedAction = null;
+
+  if (buffered && buffered.type === 'strike') {
+    doStrike(buffered.bell);
+    return;
+  }
+  let dir = buffered && buffered.type === 'move' ? buffered.dir : null;
+  if (!dir && input.dirStack.length) dir = KEY_DIRS[input.dirStack[input.dirStack.length - 1]];
+  if (dir) {
+    game.path = [];                  // keyboard always overrides a click path
+    game.pendingStrike = null;
+    tryStep(dir[0], dir[1]);
+    return;
+  }
+  if (game.path.length) {
+    const next = game.path[0];
+    const dx = next.col - p.col;
+    const dy = next.row - p.row;
+    // Auto-travel never walks into broken ice, nor onto ice that breaks as it lands.
+    if (isActiveFracture(next.col, next.row) || breaksNextTurn(next.col, next.row)) {
+      const c = tileCenter(p.col, p.row);
+      showHint('FRACTURE AHEAD · AUTO-WALK STOPPED', c.x, c.y - 30, C.warn);
+      game.path = [];
+      game.pendingStrike = null;
+    } else if (Math.abs(dx) + Math.abs(dy) === 1 && tryStep(dx, dy)) {
+      game.path.shift();
+    } else {
+      game.path = [];
+      game.pendingStrike = null;
+    }
+    return;
+  }
+  if (game.pendingStrike) {
+    doStrike(game.pendingStrike);
+    return;
+  }
+  p.walkPhase = 0;
+}
+
+let lastCursor = '';
+function updateCursor() {
+  let cursor = 'default';
+  if (input.mouse.inside) {
+    if (buttonAt(input.mouse.x, input.mouse.y)) cursor = 'pointer';
+    else if (game.state === STATE.PLAYING) {
+      const t = pointerTile(input.mouse.x, input.mouse.y);
+      if (t && (isWalkable(t.col, t.row) || bellAt(t.col, t.row))) cursor = 'pointer';
+    }
+  }
+  if (cursor !== lastCursor) {
+    canvas.style.cursor = cursor;
+    lastCursor = cursor;
+  }
+}
+
+/* Ambient frost drifting across every screen. */
+function initSnow() {
+  const rng = mulberry32(7);
+  game.snow = Array.from({ length: 90 }, () => ({
+    x: rng() * VIEW_W,
+    y: rng() * VIEW_H,
+    vy: 6 + rng() * 16,
+    sway: rng() * Math.PI * 2,
+    size: rng() < 0.8 ? 1 : 2,
+    alpha: 0.25 + rng() * 0.5,
+  }));
+  // Larger, slower frost motes with a soft glow; a few are violet for depth.
+  game.motes = Array.from({ length: 16 }, () => ({
+    x: rng() * VIEW_W,
+    y: rng() * VIEW_H,
+    vx: (rng() - 0.5) * 6,
+    vy: (rng() - 0.5) * 6,
+    phase: rng() * Math.PI * 2,
+    r: 1.5 + rng() * 1.5,
+    violet: rng() < 0.3,
+  }));
+}
+
+function updateSnow(dt) {
+  for (const s of game.snow) {
+    s.y += s.vy * dt;
+    s.sway += dt * 0.8;
+    s.x += Math.sin(s.sway) * 6 * dt;
+    if (s.y > VIEW_H) { s.y = -2; s.x = Math.random() * VIEW_W; }
+    if (s.x < 0) s.x += VIEW_W;
+    if (s.x > VIEW_W) s.x -= VIEW_W;
+  }
+  for (const m of game.motes) {
+    m.phase += dt;
+    m.x = (m.x + (m.vx + Math.sin(m.phase * 0.7) * 3) * dt + VIEW_W) % VIEW_W;
+    m.y = (m.y + (m.vy + Math.cos(m.phase * 0.5) * 3) * dt + VIEW_H) % VIEW_H;
+  }
+}
+
+function spawnParticles(x, y, count, color) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const sp = 12 + Math.random() * 28;
+    game.particles.push({
+      x, y,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp - 10,
+      life: 0.45 + Math.random() * 0.25,
+      age: 0,
+      color,
+      kind: 'dot',
+    });
+  }
+}
