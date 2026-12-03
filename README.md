@@ -20,7 +20,7 @@ and the Web Audio API. There are no images, audio files, fonts or libraries.
 | # | Name | Grid | Moves (max) | Chords | Fractures |
 |---|------|------|-------------|--------|-----------|
 | 1 | The First Resonance (tutorial) | 12×8 | 24 (30) | A > B > C opens the exit gate | cycle after 8 turns, 3-turn warning |
-| 2 | The Fractured Symphony | 14×9 | 30 (36) | North lane A > C > B opens Gate 1, south lane C > B > A opens Gate 2. The exit opens after both. | cycle after 6 turns, 2-turn warning |
+| 2 | The Fractured Symphony | 14×9 | 30 (36) | north lane A > C > B opens Gate 1, south lane C > B > A opens Gate 2. The exit opens after both. | cycle after 6 turns, 2-turn warning |
 
 Each correct chord refunds +3 moves, never above the level's maximum. A wrong
 bell resets the current chord, and the move it cost is not refunded. In Level 2
