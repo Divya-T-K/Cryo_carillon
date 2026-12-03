@@ -162,4 +162,175 @@ const TILE_DEFS = {
   'H': { name: 'gate',     solid: false, gate: true },               // second chord gate
   'E': { name: 'exit',     solid: false, gate: true, exit: true },   // blocked while sealed
 };
-//good
+
+/*
+  Level config:
+    moveBudget  starting AND maximum moves (refunds never exceed it)
+    maxMoves    optional cap above the starting budget (defaults to moveBudget)
+    chords      ordered list of { sequence, gate, refund, lane? }. Only the first
+                unfinished chord is active; ringing its exact sequence unseals every
+                tile of `gate` ('G', 'H' or 'E') and refunds `refund` moves.
+                `lane: { name, rows: [min, max] }` restricts the chord to bells in
+                those rows; striking any other bell counts as a wrong note.
+    fractures   per group digit: { activateTurn, warnTurns, activeTurns?, restTurns? }.
+                The group warns for `warnTurns` turns, then breaks on `activateTurn`.
+                Without activeTurns it stays broken; with activeTurns/restTurns it
+                cycles: broken for activeTurns, refrozen for restTurns (warning again
+                in the last warnTurns of the rest), repeating.
+                Turns = completed steps + bell strikes (deterministic, no randomness).
+    tutorial    show contextual guidance along the bottom wall.
+*/
+const LEVELS = [
+  {
+    id: 1,
+    title: 'THE FIRST RESONANCE',
+    name: 'LEVEL 1 · THE FIRST RESONANCE',
+    focus: 'TUTORIAL ROOM · RING THE BELLS IN ORDER TO OPEN THE GATE',
+    tutorial: true,
+    moveBudget: 24,           // starting moves (shortest win needs 13 net)
+    maxMoves: 30,             // refunds can raise the budget up to this cap
+    chords: [
+      { sequence: ['A', 'B', 'C'], gate: 'E', refund: 3 },
+    ],
+    // One small group between B and C. Safe for the first 8 turns, warns on
+    // turns 6-8, breaks on turn 9, then cycles: 2 turns broken, 4 refrozen
+    // (the last 3 of those counting down again). Rows 1 and 4-5 bypass it.
+    fractures: {
+      '1': { activateTurn: 9, warnTurns: 3, activeTurns: 2, restTurns: 4 },
+    },
+    ring: { col: 6.5, row: 2.5, radii: [30, 72] },
+    /*
+      12x8 controlled tutorial room. Cryo pod S by the west entrance; bells A, B, C
+      left-to-right on the carillon platform (every bell has 3+ open neighbours);
+      exit gate E in the east wall, reached from (10,5).
+    */
+    map: [
+      '############',
+      '#.ccccccccc#',
+      '#.cAccBccCc#',
+      '#.ccccc11cc#',
+      '#S......1..#',
+      '#..........E',
+      '#.==....==.#',
+      '############',
+    ],
+  },
+  {
+    id: 2,
+    title: 'THE FRACTURED SYMPHONY',
+    name: 'LEVEL 2 · THE FRACTURED SYMPHONY',
+    focus: 'TWO LANES · TWO CHORDS · TWO GATES · FASTER ICE',
+    moveBudget: 30,           // starting moves
+    maxMoves: 36,             // refunds can raise the budget up to this cap
+    // Chord 1 (north lane bells) opens Gate 1, the only passage south.
+    // Chord 2 (south lane bells) opens Gate 2; the exit E behind it has no chord
+    // of its own, so it unseals only once BOTH chords are complete.
+    chords: [
+      { sequence: ['A', 'C', 'B'], gate: 'G', refund: 3, lane: { name: 'NORTH', rows: [1, 3] } },
+      { sequence: ['C', 'B', 'A'], gate: 'H', refund: 3, lane: { name: 'SOUTH', rows: [5, 7] } },
+    ],
+    // Cycling starts after 6 turns (first break on turn 7) with a 2-turn warning
+    // (Level 1 warns for 3). Fixed, repeating pattern (period 6 for both):
+    //   1 = ice either side of the central passage: broken turns 7-8, 13-14, 19-20, ...
+    //   2 = hazard bands in both lanes:             broken turns 8-10, 14-16, 20-22, ...
+    // Tuned with an exhaustive solver: the best route waits 2 turns at the passage
+    // and needs 24 of the 30 starting moves (6 spare).
+    fractures: {
+      '1': { activateTurn: 7, warnTurns: 2, activeTurns: 2, restTurns: 4 },
+      '2': { activateTurn: 8, warnTurns: 2, activeTurns: 3, restTurns: 3 },
+    },
+    /*
+      14x9 vault. North lane (rows 1-3): start S, bells A C B. Divider (row 4):
+      walls with Gate 1 (G) as the single-tile central passage, flanked by
+      fracture group 1. South lane (rows 5-7): bells C B A, a fracture band across
+      column 8, and Gate 2 (H) sealing the exit chamber holding E.
+    */
+    map: [
+      '##############',
+      '#..A....C.==.#',
+      '#S...B.......#',
+      '#..22.1.22.==#',
+      '######G#######',
+      '#.22..1.2..###',
+      '#...C...2..HE#',
+      '#......B2.A###',
+      '##############',
+    ],
+  },
+];
+
+/* ---------- 3. Game state ---------- */
+const STATE = Object.freeze({
+  TITLE: 'TITLE',
+  PLAYING: 'PLAYING',
+  WIN: 'WIN',
+  LOSE: 'LOSE',
+  LEVEL_SELECT: 'LEVEL_SELECT',
+  PAUSED: 'PAUSED',
+});
+
+const game = {
+  state: STATE.TITLE,
+  stateTimer: 0,         // seconds spent in the current state
+  time: 0,               // total elapsed seconds (drives animations)
+  levelIndex: 0,
+  level: null,           // parsed level (see parseLevel)
+  player: null,
+  movesLeft: 0,
+  movesUsed: 0,
+  path: [],              // queued tiles from a mouse click
+  hoverTile: null,       // tile under the pointer (PLAYING only)
+  hoverPath: null,       // BFS preview path to hoverTile
+  bannerTimer: 0,        // level-intro banner countdown
+  particles: [],         // short-lived frost puffs / ice chips
+  snow: [],              // ambient drifting frost
+  turn: 0,               // completed actions (steps + strikes); drives fractures
+  chordIndex: 0,         // index of the active (first unfinished) chord
+  gatesOpen: {},         // gate char -> true once unsealed
+  gateOpenedAt: {},      // gate char -> game.time it unsealed (animation)
+  chordProgress: [],     // bells struck correctly toward the active chord
+  strikeHistory: [],     // every bell struck this attempt, in order
+  fractureStates: {},    // group digit -> 'dormant' | 'warning' | 'active'
+  fractureActivatedAt: {},
+  fractureRefrozeOnce: {},
+  tutorialSeen: {},      // tip index -> true once shown (tutorial levels)
+  tutorialStep: 0,       // tip currently shown
+  tutorialFlow: 0,       // puzzle-flow tip (before hazard override)
+  tutorialFlowAt: 0,     // game.time the flow tip last changed
+  pendingStrike: null,   // bell to strike once a click-path arrives
+  hoverBell: null,
+  loseReason: null,      // 'moves' | 'fracture'
+  chordFlash: null,      // { kind: 'good' | 'bad' | 'complete', t }
+  rings: [],             // expanding pulse rings
+  floaters: [],          // floating feedback text
+  shake: 0,              // screen-shake time remaining
+  flash: null,           // full-screen colour flash { color, t, life }
+  lastHintAt: -10,
+  uiTime: 0,             // UI clock (always runs; world clock `time` freezes when paused/ended)
+  pressed: null,         // { btn, at } last pressed button, for press feedback
+  uiRipples: [],         // click ripples (screen space)
+  invalidMarks: [],      // red X marks on tiles for invalid actions
+  footprints: [],        // fading frost footprints (world space)
+  movesPulse: null,      // { kind: 'spend' | 'gain', t } move-counter animation
+  lastBreathAt: 0,       // frost breath puffs while idle
+  lastInvalidSoundAt: -10,
+  // Reused hover state (see updateHover): avoids per-frame allocation and BFS.
+  hoverCache: { col: -1, row: -1, pc: -1, pr: -1, turn: -1, ci: -1, tile: { col: 0, row: 0 }, bell: null, path: null },
+};
+
+const input = {
+  dirStack: [],          // held direction key codes, most recent last
+  // One buffered action ({type:'move',dir} | {type:'strike',bell}) for input that
+  // arrives mid-action. Newer input replaces it, so actions never overlap or pile up.
+  bufferedAction: null,
+  mouse: { x: -1, y: -1, inside: false },
+};
+
+const KEY_DIRS = {
+  ArrowUp: [0, -1],    KeyW: [0, -1],
+  ArrowDown: [0, 1],   KeyS: [0, 1],
+  ArrowLeft: [-1, 0],  KeyA: [-1, 0],
+  ArrowRight: [1, 0],  KeyD: [1, 0],
+};
+const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];   // orthogonal only: no diagonal movement
+const FACING_VEC = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
