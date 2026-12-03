@@ -1803,3 +1803,216 @@ function spawnParticles(x, y, count, color) {
     });
   }
 }
+
+/** Tumbling ice shards (fracture breaks): spin, fall back with gravity. */
+function spawnShards(x, y, count) {
+  for (let i = 0; i < count; i++) {
+    const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.4;
+    const sp = 40 + Math.random() * 50;
+    game.particles.push({
+      x, y,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp,
+      life: 0.6 + Math.random() * 0.3,
+      age: 0,
+      color: Math.random() < 0.5 ? '#e8f7ff' : '#9fd8f5',
+      kind: 'shard',
+      rot: Math.random() * Math.PI,
+      vr: (Math.random() - 0.5) * 14,
+      size: 2.5 + Math.random() * 3,
+    });
+  }
+}
+
+/** Soft expanding vapour puff (frost breath, step frost). */
+function spawnPuff(x, y, vx = 0, vy = -8) {
+  game.particles.push({ x, y, vx, vy, life: 1.0, age: 0, color: '#e8f7ff', kind: 'puff' });
+}
+
+function updateParticles(dt) {
+  // Damping expressed per 1/60 s so motion is identical at any frame rate.
+  const k60 = dt * 60;
+  const dDot = Math.pow(0.92, k60);
+  const dShard = Math.pow(0.98, k60);
+  const dPuff = Math.pow(0.97, k60);
+  for (const pt of game.particles) {
+    pt.age += dt;
+    pt.x += pt.vx * dt;
+    pt.y += pt.vy * dt;
+    if (pt.kind === 'shard') {
+      pt.vy += 160 * dt;     // gravity
+      pt.rot += pt.vr * dt;
+      pt.vx *= dShard;
+    } else if (pt.kind === 'puff') {
+      pt.vx *= dPuff;
+      pt.vy *= dPuff;
+    } else {
+      pt.vx *= dDot;
+      pt.vy *= dDot;
+    }
+  }
+  pruneExpired(game.particles);
+}
+
+/* ---------- 11. Rendering ---------- */
+
+/**
+ * Pre-renders the static vault (floors, walls, pipes bodies, frost) into an
+ * offscreen canvas at backing-store resolution. Animated pieces (glow, bells,
+ * gate, player) are drawn on top each frame.
+ */
+function buildLevelCache() {
+  if (!levelCache) levelCache = document.createElement('canvas');
+  levelCache.width = canvas.width;
+  levelCache.height = canvas.height;
+  const g = levelCache.getContext('2d');
+  g.setTransform(view.sx, 0, 0, view.sy, 0, 0);
+  g.clearRect(0, 0, VIEW_W, VIEW_H);
+  const rng = mulberry32(1337 + game.levelIndex * 101);
+
+  // Smaller boards sit inside a glowing vault frame on the deep background.
+  if (board.scale !== 1 || COLS < MAX_COLS || ROWS < MAX_ROWS) {
+    const bw = COLS * TILE * board.scale;
+    const bh = ROWS * TILE * board.scale;
+    g.fillStyle = '#060d1f';
+    g.fillRect(0, BOARD_Y, VIEW_W, BOARD_BOTTOM - BOARD_Y);
+    g.save();
+    g.shadowColor = C.cyan;
+    g.shadowBlur = 18;
+    g.strokeStyle = 'rgba(56,232,255,0.45)';
+    g.lineWidth = 2;
+    g.strokeRect(board.x - 4, board.y - 4, bw + 8, bh + 8);
+    g.restore();
+  }
+  applyBoardTransform(g);
+
+  // Pass 1: floors under every non-wall tile.
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = tileAt(c, r);
+      const x = BOARD_X + c * TILE;
+      const y = BOARD_Y + r * TILE;
+      if (t === '#') continue;
+      if (t === 'c' || TILE_DEFS[t].bell) drawPlatformTile(g, x, y, c, r);
+      else if (TILE_DEFS[t].fracture) drawFractureTile(g, x, y, c, r);
+      else drawIceTile(g, x, y, rng);
+    }
+  }
+
+  drawCarillonRing(g);
+  drawFloorDepth(g);
+
+  // Pass 2: solid structures.
+  const icicles = [];
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = tileAt(c, r);
+      const x = BOARD_X + c * TILE;
+      const y = BOARD_Y + r * TILE;
+      if (t === '#') drawWallTile(g, x, y, c, r, rng, icicles);
+      else if (t === '=') drawPipeTile(g, x, y, c, r);
+      else if (t === 'S') drawCryoPod(g, x, y);
+    }
+  }
+
+  // Pass 3: icicles hang over the floor below walls, so they go last.
+  g.fillStyle = '#cfeeff';
+  for (const ic of icicles) {
+    g.beginPath();
+    g.moveTo(ic.x - 2, ic.y);
+    g.lineTo(ic.x + 2, ic.y);
+    g.lineTo(ic.x, ic.y + ic.len);
+    g.closePath();
+    g.fill();
+  }
+
+  drawBorderConduits(g);
+  drawBoardVignette(g);
+}
+
+/**
+ * Depth pass on the floor: soft contact shadows where floor meets wall (the
+ * wall above casts the longest), plus cyan light pools around glowing pipes.
+ */
+function drawFloorDepth(g) {
+  const solid = (c, r) => { const t = tileAt(c, r); return t === null || t === '#'; };
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const t = tileAt(c, r);
+      if (t === '#') continue;
+      const x = BOARD_X + c * TILE;
+      const y = BOARD_Y + r * TILE;
+      if (solid(c, r - 1)) {
+        const sg = g.createLinearGradient(0, y, 0, y + 16);
+        sg.addColorStop(0, 'rgba(2,6,16,0.55)');
+        sg.addColorStop(1, 'rgba(2,6,16,0)');
+        g.fillStyle = sg;
+        g.fillRect(x, y, TILE, 16);
+      }
+      if (solid(c - 1, r)) {
+        const sg = g.createLinearGradient(x, 0, x + 8, 0);
+        sg.addColorStop(0, 'rgba(2,6,16,0.4)');
+        sg.addColorStop(1, 'rgba(2,6,16,0)');
+        g.fillStyle = sg;
+        g.fillRect(x, y, 8, TILE);
+      }
+      if (solid(c + 1, r)) {
+        const sg = g.createLinearGradient(x + TILE, 0, x + TILE - 8, 0);
+        sg.addColorStop(0, 'rgba(2,6,16,0.3)');
+        sg.addColorStop(1, 'rgba(2,6,16,0)');
+        g.fillStyle = sg;
+        g.fillRect(x + TILE - 8, y, 8, TILE);
+      }
+      if (t === '=') {
+        const lp = g.createRadialGradient(x + TILE / 2, y + TILE / 2, 4, x + TILE / 2, y + TILE / 2, 44);
+        lp.addColorStop(0, 'rgba(56,232,255,0.14)');
+        lp.addColorStop(1, 'rgba(56,232,255,0)');
+        g.fillStyle = lp;
+        g.fillRect(x - 24, y - 24, TILE + 48, TILE + 48);
+      }
+    }
+  }
+}
+
+/** Board-wide vignette: darker, slightly violet corners pull focus to the play area. */
+function drawBoardVignette(g) {
+  const w = COLS * TILE;
+  const h = ROWS * TILE;
+  const cx = BOARD_X + w / 2;
+  const cy = BOARD_Y + h / 2;
+  const vg = g.createRadialGradient(cx, cy, Math.min(w, h) * 0.35, cx, cy, Math.hypot(w, h) * 0.62);
+  vg.addColorStop(0, 'rgba(10,8,30,0)');
+  vg.addColorStop(1, 'rgba(18,12,48,0.42)');
+  g.fillStyle = vg;
+  g.fillRect(BOARD_X, BOARD_Y, w, h);
+}
+
+function drawIceTile(g, x, y, rng) {
+  const shade = rng();
+  g.fillStyle = shade < 0.5 ? C.ice : '#11315a';
+  g.fillRect(x, y, TILE, TILE);
+  g.fillStyle = C.iceLight;                       // top/left bevel
+  g.fillRect(x, y, TILE, 2);
+  g.fillRect(x, y, 2, TILE);
+  g.fillStyle = C.iceDark;                        // bottom/right bevel
+  g.fillRect(x, y + TILE - 2, TILE, 2);
+  g.fillRect(x + TILE - 2, y, 2, TILE);
+  g.fillStyle = 'rgba(232,247,255,0.35)';         // frost specks
+  for (let i = 0; i < 3; i++) {
+    g.fillRect(x + 4 + Math.floor(rng() * 30), y + 4 + Math.floor(rng() * 30), 1, 1);
+  }
+  if (rng() < 0.16) {                             // hairline ice crack
+    g.strokeStyle = 'rgba(127,214,255,0.35)';
+    g.lineWidth = 1;
+    g.beginPath();
+    let cx = x + 6 + rng() * 10;
+    let cy = y + 6 + rng() * 10;
+    g.moveTo(cx, cy);
+    for (let i = 0; i < 3; i++) {
+      cx += 4 + rng() * 7;
+      cy += 3 + rng() * 6;
+      g.lineTo(cx, cy);
+    }
+    g.stroke();
+  }
+}
