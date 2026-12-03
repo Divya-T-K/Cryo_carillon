@@ -3238,3 +3238,174 @@ function drawFooterHint() {
     VIEW_W / 2, BOARD_BOTTOM + 8);
 }
 
+
+/** Level-intro banner that fades out after loading. */
+function drawBanner() {
+  if (game.bannerTimer <= 0) return;
+  const a = clamp(game.bannerTimer / 0.6, 0, 1);
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.fillStyle = 'rgba(4,9,21,0.75)';
+  ctx.fillRect(0, VIEW_H / 2 - 44, VIEW_W, 88);
+  ctx.fillStyle = 'rgba(56,232,255,0.6)';
+  ctx.fillRect(0, VIEW_H / 2 - 44, VIEW_W, 1);
+  ctx.fillRect(0, VIEW_H / 2 + 43, VIEW_W, 1);
+  ctx.fillStyle = C.frost;
+  ctx.font = `bold 26px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = C.cyan;
+  ctx.shadowBlur = 12;
+  ctx.fillText(game.level.def.name, VIEW_W / 2, VIEW_H / 2 - 12);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = C.warn;
+  ctx.font = `bold 12px ${FONT}`;
+  ctx.fillText(`LEVEL ${game.levelIndex + 1} / ${LEVELS.length}  ·  ${game.level.def.focus || ''}`, VIEW_W / 2, VIEW_H / 2 - 34 + 2);
+  const chords = game.level.def.chords || [];
+  if (chords.length) {
+    ctx.fillStyle = C.textDim;
+    ctx.font = `bold 14px ${FONT}`;
+    const text = chords.map((c, i) => `${chords.length > 1 ? `CHORD ${i + 1}: ` : 'RING '}${c.sequence.join(' > ')}`).join('   ·   ');
+    ctx.fillText(text, VIEW_W / 2, VIEW_H / 2 + 22);
+  }
+  ctx.restore();
+}
+
+/** Full gameplay scene: cached vault, animated props, player, HUD. */
+function drawWorld() {
+  ctx.fillStyle = C.bgDeep;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  ctx.save();
+  if (game.shake > 0) {
+    const m = game.shake * 10;
+    ctx.translate((Math.random() - 0.5) * m, (Math.random() - 0.5) * m);
+  }
+  // Cache matches the backing store, so drawing it at logical size maps 1:1 to device pixels.
+  ctx.drawImage(levelCache, 0, 0, VIEW_W, VIEW_H);
+  drawMachinery();
+  applyBoardTransform(ctx);      // everything below until restore is in world units
+  drawPipeGlow();
+  drawFootprints();
+  drawFractures();
+  drawGates();
+  drawLevelBells();
+  if (game.state === STATE.PLAYING) drawPathPreview();
+  drawRings();
+  drawPlayer();
+  drawParticles();
+  drawInvalidMarks();
+  ctx.restore();
+  drawSnow();
+  drawHUD();
+  drawFooterHint();
+  drawStatusStrip();
+  drawFlash();
+  drawFloaters();
+}
+
+/** Fading frost footprints left by each completed step. */
+function drawFootprints() {
+  for (const fp of game.footprints) {
+    const a = 1 - (game.time - fp.at) / 2.2;
+    if (a <= 0) continue;
+    ctx.fillStyle = `rgba(220,240,255,${0.22 * a})`;
+    const side = fp.facing === 'left' || fp.facing === 'right';
+    ctx.beginPath();
+    ctx.ellipse(fp.x - (side ? 0 : 3), fp.y - (side ? 2 : 0), 2, 1.4, 0, 0, Math.PI * 2);
+    ctx.ellipse(fp.x + (side ? 0 : 3), fp.y + (side ? 2 : 0), 2, 1.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/** Red X that pops and fades on a tile when an action is refused. */
+function drawInvalidMarks() {
+  for (const m of game.invalidMarks) {
+    const k = m.age / 0.6;
+    const { x, y } = tileCenter(m.col, m.row);
+    const s = 7 + 3 * Math.sin(Math.min(1, k * 3) * Math.PI);
+    ctx.save();
+    ctx.globalAlpha = 1 - k;
+    ctx.strokeStyle = C.danger;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(x - s, y - s); ctx.lineTo(x + s, y + s);
+    ctx.moveTo(x + s, y - s); ctx.lineTo(x - s, y + s);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,90,122,0.6)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x - TILE / 2 + 3, y - TILE / 2 + 3, TILE - 6, TILE - 6);
+    ctx.restore();
+  }
+}
+
+/**
+ * Cryogenic machinery in the side gutters around smaller boards: coolant tanks
+ * with animated fill and bubbles, violet status lights and feed pipes.
+ */
+function drawMachinery() {
+  const gutter = board.x;
+  if (gutter < 56) return;
+  const top = board.y + 12;
+  const bottom = board.y + ROWS * TILE * board.scale - 12;
+  for (const side of [0, 1]) {
+    const cx = side === 0 ? gutter / 2 : VIEW_W - gutter / 2;
+    const tw = Math.min(46, gutter - 26);
+    const tx = cx - tw / 2;
+    const th = bottom - top - 70;
+    // Feed pipe into the board frame.
+    ctx.fillStyle = '#22406b';
+    const px0 = side === 0 ? tx + tw : board.x + COLS * TILE * board.scale + 4;
+    const px1 = side === 0 ? board.x - 4 : tx;
+    ctx.fillRect(Math.min(px0, px1), top + th * 0.3, Math.abs(px1 - px0), 6);
+    ctx.fillRect(Math.min(px0, px1), top + th * 0.75, Math.abs(px1 - px0), 6);
+    ctx.fillStyle = 'rgba(56,232,255,0.5)';
+    ctx.fillRect(Math.min(px0, px1), top + th * 0.3 + 2, Math.abs(px1 - px0), 2);
+    // Tank shell.
+    const shell = ctx.createLinearGradient(tx, 0, tx + tw, 0);
+    shell.addColorStop(0, '#1a2f57');
+    shell.addColorStop(0.35, '#3d6596');
+    shell.addColorStop(1, '#14254a');
+    ctx.fillStyle = shell;
+    pathRoundRect(ctx, tx, top, tw, th, 10);
+    ctx.fill();
+    ctx.strokeStyle = '#0b1834';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    // Coolant window with a slowly breathing level and rising bubbles.
+    const wx = tx + 8;
+    const ww = tw - 16;
+    const wy = top + 14;
+    const wh = th - 28;
+    ctx.fillStyle = '#06101f';
+    ctx.fillRect(wx, wy, ww, wh);
+    const level = 0.55 + 0.08 * Math.sin(game.time * 0.6 + side * 2);
+    const ly = wy + wh * (1 - level);
+    const cg = ctx.createLinearGradient(0, ly, 0, wy + wh);
+    cg.addColorStop(0, side === 0 ? 'rgba(56,232,255,0.75)' : 'rgba(138,127,196,0.75)');
+    cg.addColorStop(1, 'rgba(10,40,80,0.8)');
+    ctx.fillStyle = cg;
+    ctx.fillRect(wx, ly, ww, wy + wh - ly);
+    ctx.fillStyle = 'rgba(232,247,255,0.6)';
+    for (let i = 0; i < 5; i++) {
+      const bt = (game.time * 0.35 + i * 0.21 + side * 0.1) % 1;
+      const by = wy + wh - bt * (wy + wh - ly);
+      ctx.fillRect(wx + ((i * 7 + side * 3) % Math.max(1, ww - 2)), by, 2, 2);
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';         // glass highlight
+    ctx.fillRect(wx + 2, wy, 2, wh);
+    // Frost cap and status lights.
+    ctx.fillStyle = C.frost;
+    ctx.fillRect(tx + 4, top, tw - 8, 3);
+    for (let i = 0; i < 3; i++) {
+      const on = Math.sin(game.time * 2 + i * 1.7 + side) > 0.2;
+      ctx.fillStyle = on ? (i === 1 ? C.cyan : C.violet) : '#1b2550';
+      ctx.fillRect(cx - 10 + i * 8, top + th + 14, 5, 5);
+    }
+    ctx.fillStyle = C.textDim;
+    ctx.font = `bold 9px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(side === 0 ? 'CRYO-A' : 'CRYO-B', cx, top + th + 32);
+  }
+}
+
