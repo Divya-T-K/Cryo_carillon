@@ -3121,3 +3121,120 @@ function drawChordHud() {
   ctx.textBaseline = 'alphabetic';
 }
 
+
+/** HUD: level name, turn/fracture status, target chord, move budget meter, restart button. */
+function drawHUD() {
+  const grad = ctx.createLinearGradient(0, 0, 0, HUD_H);
+  grad.addColorStop(0, C.hudTop);
+  grad.addColorStop(1, C.hudBottom);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, VIEW_W, HUD_H);
+  ctx.save();
+  ctx.shadowColor = C.cyan;
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = 'rgba(56,232,255,0.7)';
+  ctx.fillRect(0, HUD_H - 1, VIEW_W, 1);
+  ctx.restore();
+  ctx.fillStyle = C.bgDeep;
+  ctx.fillRect(0, HUD_H, VIEW_W, BOARD_Y - HUD_H);
+
+  ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = C.text;
+  ctx.font = `bold 13px ${FONT}`;
+  ctx.fillText(game.level.def.name, 16, 24);
+  // Turn counter + fracture warning line (blinks when a fracture is imminent).
+  const fs = fractureHudStatus();
+  ctx.save();
+  if (fs.blink) {
+    ctx.globalAlpha = 0.55 + 0.45 * Math.sin(game.time * 8);
+    ctx.shadowColor = C.danger;
+    ctx.shadowBlur = 6;
+  }
+  ctx.fillStyle = fs.color;
+  ctx.font = `bold 11px ${FONT}`;
+  ctx.fillText(fs.text, 16, 46);
+  ctx.restore();
+
+  drawChordHud();
+
+  drawMoveCounter();
+  if (game.state === STATE.PLAYING || game.state === STATE.PAUSED) {
+    drawButton(BUTTONS.pause);
+    drawButton(BUTTONS.sound);
+    drawButton(BUTTONS.restart);
+  }
+}
+
+/**
+ * Move counter: a large readout that pulses white when a move is spent and
+ * green when moves are refunded, plus a segmented bar that spans the cap.
+ * Colour is judged against the starting budget (cyan > amber > red).
+ */
+function drawMoveCounter() {
+  const start = game.level.def.moveBudget;
+  const cap = maxMoves();
+  const ratio = game.movesLeft / start;
+  const color = ratio <= 0.15 ? C.danger : ratio <= 0.3 ? C.warn : C.cyan;
+  const mx = HUD_MOVES_X;
+  ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = C.textDim;
+  ctx.font = `bold 10px ${FONT}`;
+  ctx.fillText('MOVES', mx, 16);
+  // Big number with pulse.
+  const pulse = game.movesPulse;
+  const pk = pulse ? 1 - pulse.t / 0.5 : 0;
+  ctx.save();
+  ctx.translate(mx + 50, 46);
+  ctx.scale(1 + 0.22 * pk, 1 + 0.22 * pk);
+  ctx.textAlign = 'right';
+  ctx.font = `bold 28px ${FONT}`;
+  ctx.fillStyle = pulse && pulse.kind === 'gain' ? C.good : pulse ? '#ffffff' : color;
+  if (ratio <= 0.15) {
+    ctx.shadowColor = C.danger;
+    ctx.shadowBlur = 8 + 6 * Math.sin(game.uiTime * 8);
+  }
+  ctx.fillText(String(game.movesLeft), 0, 0);
+  ctx.restore();
+  ctx.font = `bold 12px ${FONT}`;
+  ctx.fillStyle = C.textDim;
+  ctx.fillText(`/${cap}`, mx + 53, 46);
+  // Bar: lit segments = moves left; dim segments up to the cap.
+  const bx = mx + 88;
+  const bw = 150;
+  const segW = bw / cap;
+  ctx.fillStyle = C.textDim;
+  ctx.font = `bold 9px ${FONT}`;
+  ctx.fillText(ratio <= 0.15 ? 'CRITICAL' : ratio <= 0.3 ? 'LOW' : 'BUDGET', bx, 20);
+  ctx.textAlign = 'right';
+  const refund = (activeChord() || {}).refund;
+  ctx.fillText(refund ? `+${refund} PER CHORD` : `MAX ${cap}`, bx + bw, 20);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#0a1834';
+  ctx.fillRect(bx, 26, bw, 16);
+  for (let i = 0; i < cap; i++) {
+    ctx.fillStyle = i < game.movesLeft ? color : i < start ? '#14264a' : '#101a36';
+    ctx.fillRect(Math.round(bx + i * segW) + 1, 28, Math.max(1, Math.round(segW) - 1), 12);
+  }
+  // Tick marking the starting budget when the cap is higher.
+  if (cap > start) {
+    ctx.fillStyle = C.violet;
+    ctx.fillRect(Math.round(bx + start * segW), 24, 1, 20);
+  }
+  ctx.strokeStyle = '#27467a';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(bx + 0.5, 26.5, bw - 1, 15);
+}
+
+function drawFooterHint() {
+  ctx.fillStyle = C.bgDeep;
+  ctx.fillRect(0, BOARD_BOTTOM, VIEW_W, VIEW_H - BOARD_BOTTOM);
+  ctx.fillStyle = C.textDim;
+  ctx.font = `bold 11px ${FONT}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`WASD / ARROWS: MOVE  ·  CLICK: TRAVEL / STRIKE  ·  E: STRIKE  ·  P: PAUSE  ·  R: RESTART  ·  M: SOUND ${audio.muted ? 'OFF' : 'ON'}`,
+    VIEW_W / 2, BOARD_BOTTOM + 8);
+}
+
