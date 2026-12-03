@@ -791,3 +791,52 @@ function startLevel(index) {
 function goToTitle() {
   setState(STATE.TITLE);
 }
+
+/* ---------- 8b. Turn system: moves, bells, chords, fractures ---------- */
+
+/** Spends one move (never below zero) and floats "-1 MOVE" under the HUD counter. */
+function spendMove() {
+  if (game.movesLeft <= 0) return false;
+  game.movesLeft = Math.max(0, game.movesLeft - 1);
+  game.movesUsed += 1;
+  spawnHudFloater('-1 MOVE', HUD_MOVES_X + 30, 76, C.textDim, 11, 0.7);
+  game.movesPulse = { kind: 'spend', t: 0 };
+  return true;
+}
+
+/** Level's move cap: `maxMoves` if set, otherwise the starting budget. */
+function maxMoves() {
+  return game.level.def.maxMoves || game.level.def.moveBudget;
+}
+
+/** Returns moves to the budget, capped at the level maximum. Returns the amount actually added. */
+function refundMoves(amount) {
+  const before = game.movesLeft;
+  game.movesLeft = clamp(before + amount, 0, maxMoves());
+  if (game.movesLeft > before) game.movesPulse = { kind: 'gain', t: 0 };
+  return game.movesLeft - before;
+}
+
+/**
+ * Closes out one action (a completed step or a bell strike): advances the
+ * turn counter, updates fractures, then checks the win and move-budget loss.
+ */
+function endTurn() {
+  game.turn += 1;
+  updateFractures();
+  if (game.state !== STATE.PLAYING) return;
+  const p = game.player;
+  if (tileAt(p.col, p.row) === 'E' && isGateOpen('E')) {
+    setState(STATE.WIN);
+    playWinSound();
+    return;
+  }
+  if (game.movesLeft <= 0) loseGame('moves');
+}
+
+function loseGame(reason) {
+  game.loseReason = reason;
+  setState(STATE.LOSE);
+  if (reason === 'fracture') game.flash = { color: '255,90,122', t: 0, life: 0.6 };
+  playLoseSound();
+}
