@@ -3409,3 +3409,176 @@ function drawMachinery() {
   }
 }
 
+/* The six tutorial instructions, shown one at a time as the situation calls for them. */
+const TUTORIAL_TIPS = [
+  'Move with WASD or arrow keys.',
+  'Stand next to a bell and press E to strike it.',
+  'Strike the bells in the displayed order.',
+  'Exact chords restore your move budget.',
+  'Avoid brittle frost fractures.',
+  'Reach the acoustic gate to complete the level.',
+];
+
+const TUTORIAL_TIP_HOLD = 2.0;   // seconds a new step tip stays before a hazard tip may replace it
+
+/** Puzzle-flow tip: move -> strike -> order -> refund -> exit (0-based TUTORIAL_TIPS index). */
+function tutorialFlowStep() {
+  const chord = activeChord();
+  if (!chord) return 5;
+  if (game.movesUsed === 0) return 0;
+  if (game.strikeHistory.length === 0) return 1;
+  if (game.chordProgress.length < chord.sequence.length - 1) return 2;   // includes a reset chord
+  return 3;                                                              // one bell from the match
+}
+
+/**
+ * Whether the fracture tip should interrupt: during the very first warning
+ * (before any ice has broken), or when the player stands on / next to ice
+ * that is warning or broken.
+ */
+function tutorialHazard() {
+  const p = game.player;
+  for (const [ch, tiles] of Object.entries(game.level.fractures)) {
+    const state = game.fractureStates[ch];
+    if (state === 'dormant') continue;
+    if (state === 'warning' && game.turn < game.level.def.fractures[ch].activateTurn) return true;
+    if (tiles.some(t => Math.abs(t.col - p.col) + Math.abs(t.row - p.row) <= 1)) return true;
+  }
+  return false;
+}
+
+/** Chooses the tip shown this frame; a fresh flow tip is held briefly so every step gets read. */
+function updateTutorial() {
+  if (!game.level.def.tutorial) return;
+  const flow = tutorialFlowStep();
+  if (flow !== game.tutorialFlow) {
+    game.tutorialFlow = flow;
+    game.tutorialFlowAt = game.time;
+  }
+  const held = game.time - game.tutorialFlowAt < TUTORIAL_TIP_HOLD;
+  game.tutorialStep = !held && tutorialHazard() ? 4 : flow;
+  game.tutorialSeen[game.tutorialStep] = true;
+}
+
+function tutorialStep() {
+  return game.tutorialStep;
+}
+
+/** Tutorial bar in the space reserved under the board: step counter, dots, instruction. */
+/** Current objective in plain words (non-tutorial levels). */
+function objectiveText() {
+  const chords = game.level.def.chords || [];
+  const ch = activeChord();
+  if (!ch) return 'All gates open - walk into the EXIT';
+  const gate = chords.length > 1 ? `Gate ${game.chordIndex + 1}` : 'the gate';
+  const lane = ch.lane ? ` on the ${ch.lane.name.toLowerCase()} lane` : '';
+  return `Ring ${ch.sequence.join(' > ')}${lane} to open ${gate}`;
+}
+
+/**
+ * Strip under the board on every level: tutorial tips (Level 1) or the current
+ * objective, plus a countdown dial per fracture group on the right.
+ */
+function drawStatusStrip() {
+  const groups = Object.keys(game.level.fractures);
+  const dialsW = groups.length * 34 + 8;
+  if (game.level.def.tutorial) drawTutorialTip(dialsW);
+  else {
+    const y = BOARD_BOTTOM - TIP_BAR_H / 2 - 2;
+    const w = Math.min(VIEW_W - 32, COLS * TILE * board.scale + 8);
+    const x = VIEW_W / 2 - w / 2;
+    ctx.fillStyle = 'rgba(4,9,21,0.95)';
+    ctx.fillRect(x, y - 15, w, 30);
+    ctx.strokeStyle = 'rgba(138,127,196,0.7)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y - 14.5, w - 1, 29);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = `bold 11px ${FONT}`;
+    ctx.fillStyle = C.violet;
+    ctx.fillText('OBJECTIVE', x + 12, y + 1);
+    ctx.font = `bold 14px ${FONT}`;
+    ctx.fillStyle = C.frost;
+    ctx.textAlign = 'center';
+    ctx.fillText(objectiveText(), x + 90 + (w - 90 - dialsW) / 2, y + 1);
+  }
+  drawFractureDials(groups);
+}
+
+/**
+ * Visual fracture countdown: one dial per group. The arc fills as the break
+ * approaches; red with the turns-left number while warning, violet while broken
+ * (showing turns until it refreezes).
+ */
+function drawFractureDials(groups) {
+  const y = BOARD_BOTTOM - TIP_BAR_H / 2 - 2;
+  const w = Math.min(VIEW_W - 32, COLS * TILE * board.scale + 8);
+  let x = VIEW_W / 2 + w / 2 - 22;
+  for (const ch of [...groups].reverse()) {
+    const state = game.fractureStates[ch];
+    const cfg = game.level.def.fractures[ch];
+    const period = cfg.activeTurns ? cfg.activeTurns + cfg.restTurns : cfg.activateTurn;
+    let frac;
+    let label;
+    let color;
+    if (state === 'active') {
+      const rf = turnsUntilRefreeze(ch);
+      frac = rf === Infinity ? 1 : 1 - rf / cfg.activeTurns;
+      label = rf === Infinity ? '!' : String(rf);
+      color = C.violet;
+    } else {
+      const n = turnsUntilFracture(ch);
+      const span = game.turn < cfg.activateTurn ? cfg.activateTurn : (cfg.restTurns || period);
+      frac = clamp(1 - n / Math.max(1, span), 0, 1);
+      label = n > 99 ? '-' : String(n);
+      color = state === 'warning' ? C.danger : C.cyanDim;
+    }
+    const pulse = state === 'warning' ? 0.6 + 0.4 * Math.sin(game.uiTime * 9) : 1;
+    ctx.strokeStyle = '#14264a';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x, y, 10, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = pulse;
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, 10, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = state === 'dormant' ? C.textDim : '#ffffff';
+    ctx.font = `bold 10px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x, y + 1);
+    x -= 34;
+  }
+}
+
+function drawTutorialTip(dialsW = 0) {
+  const step = tutorialStep();
+  const y = BOARD_BOTTOM - TIP_BAR_H / 2 - 2;
+  const w = Math.min(VIEW_W - 32, COLS * TILE * board.scale + 8);
+  const x = VIEW_W / 2 - w / 2;
+  const urgent = step === 4;
+  const accent = urgent ? C.danger : C.warn;
+  ctx.fillStyle = 'rgba(4,9,21,0.95)';
+  ctx.fillRect(x, y - 15, w, 30);
+  ctx.strokeStyle = urgent ? `rgba(255,90,122,${0.55 + 0.45 * Math.sin(game.time * 6)})` : 'rgba(255,198,90,0.75)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x + 0.5, y - 14.5, w - 1, 29);
+  // Step counter and progress dots (lit = already shown this attempt).
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = `bold 11px ${FONT}`;
+  ctx.fillStyle = accent;
+  ctx.fillText(`TIP ${step + 1}/${TUTORIAL_TIPS.length}`, x + 12, y + 1);
+  for (let i = 0; i < TUTORIAL_TIPS.length; i++) {
+    ctx.fillStyle = i === step ? accent : game.tutorialSeen[i] ? '#5d7fa8' : '#1b2f55';
+    ctx.fillRect(x + 84 + i * 9, y - 2, 5, 5);
+  }
+  ctx.font = `bold 15px ${FONT}`;
+  ctx.fillStyle = C.frost;
+  ctx.textAlign = 'center';
+  ctx.fillText(TUTORIAL_TIPS[step], x + 144 + (w - 144 - dialsW) / 2, y + 1);
+}
+
