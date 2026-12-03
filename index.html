@@ -840,3 +840,117 @@ function loseGame(reason) {
   if (reason === 'fracture') game.flash = { color: '255,90,122', t: 0, life: 0.6 };
   playLoseSound();
 }
+
+/** Floating hint text, rate-limited so held keys don't spam it. */
+function showHint(text, x, y, color) {
+  if (game.time - game.lastHintAt < HINT_COOLDOWN) return;
+  game.lastHintAt = game.time;
+  spawnFloater(text, x, y, color, 12, 1.0);
+}
+
+/** Bell for the E key: the one the player faces, otherwise any adjacent bell. */
+function findStrikeTarget() {
+  const p = game.player;
+  const f = FACING_VEC[p.facing];
+  return bellAt(p.col + f[0], p.row + f[1])
+    || game.level.bells.find(b => isAdjacent(p.col, p.row, b))
+    || null;
+}
+
+/** Shortest path to any open tile orthogonally adjacent to the bell ([] if already there, null if unreachable). */
+function planToBell(bell) {
+  const p = game.player;
+  if (isAdjacent(p.col, p.row, bell)) return [];
+  let best = null;
+  for (const [dx, dy] of DIRS) {
+    const path = findPath(p.col, p.row, bell.col + dx, bell.row + dy);
+    if (path && (!best || path.length < best.length)) best = path;
+  }
+  return best;
+}
+
+/** Strike request from input. Buffered (one slot) if an action is still animating. */
+function requestStrike(bell) {
+  if (!bell && game.pendingStrike) return;   // already walking to strike a clicked bell
+  if (isBusy()) {
+    input.bufferedAction = { type: 'strike', bell };
+    return;
+  }
+  doStrike(bell);
+}
+
+function doStrike(bell) {
+  game.path = [];
+  game.pendingStrike = null;
+  const p = game.player;
+  const target = bell || findStrikeTarget();
+  const { x, y } = tileCenter(p.col, p.row);
+  if (!target) {
+    showHint('NO BELL IN REACH', x, y - 30, C.textDim);
+    markInvalid(p.col, p.row);
+    return;
+  }
+  if (!isAdjacent(p.col, p.row, target)) {
+    showHint('MOVE NEXT TO THE BELL', x, y - 30, C.textDim);
+    markInvalid(target.col, target.row);
+    return;
+  }
+  strikeBell(target);
+}
+
+/**
+ * Strikes an orthogonally adjacent bell: costs one move and one turn, rings
+ * the bell's pitch with a visual pulse, records it, and feeds chord validation.
+ */
+function strikeBell(bell) {
+  const p = game.player;
+  if (game.state !== STATE.PLAYING || isBusy() || !bell) return false;
+  if (!isAdjacent(p.col, p.row, bell) || game.movesLeft <= 0) return false;
+  const dx = bell.col - p.col;
+  const dy = bell.row - p.row;
+  p.facing = dirName(dx, dy);
+  p.striking = true;
+  p.strikeT = STRIKE_DURATION;
+  p.bumpT = BUMP_DURATION;          // reuse the bump nudge as a lunge toward the bell
+  p.bumpDx = dx;
+  p.bumpDy = dy;
+  spendMove();
+  bell.struckAt = game.time;
+  game.strikeHistory.push(bell.id);
+  const def = BELL_DEFS[bell.id];
+  const { x, y } = tileCenter(bell.col, bell.row);
+  spawnSoundWave(x, y, def.color);
+  spawnRing(x, y, def.color, 8, 40, 0.5, 1);
+  spawnParticles(x, y, 6, def.color);
+  spawnFloater(`BELL ${bell.id}`, x, y - 28, def.color, 12, 0.8);
+  playBell(def.freq);
+  validateChord(bell);
+  endTurn();
+  return true;
+}
+
+/**
+ * Exact-order chord check. The correct next bell advances progress; any other
+ * bell resets progress (the spent move is not refunded). Completing the
+ * sequence unseals the gate.
+ */
+function validateChord(bell) {
+  const chord = activeChord();
+  if (!chord) return;
+  const expected = chord.sequence[game.chordProgress.length];
+  const inLane = bellInLane(bell, chord);
+  if (bell.id === expected && inLane) {
+    game.chordProgress.push(bell.id);
+    game.chordFlash = { kind: 'good', t: 0 };
+    if (game.chordProgress.length === chord.sequence.length) completeChord(chord);
+    return;
+  }
+  game.chordProgress = [];
+  game.chordFlash = { kind: 'bad', t: 0 };
+  const { x, y } = tileCenter(bell.col, bell.row);
+  spawnRing(x, y, C.danger, 10, 50, 0.6, 2);
+  spawnFloater(inLane ? 'DISSONANCE · CHORD RESET' : `WRONG LANE · USE THE ${chord.lane.name} BELLS`, x, y - 46, C.danger, 13, 1.4);
+  game.shake = Math.max(game.shake, 0.25);
+  game.flash = { color: '255,90,122', t: 0, life: 0.3 };
+  playDissonance();
+}
